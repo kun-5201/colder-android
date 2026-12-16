@@ -529,7 +529,10 @@ class LxHost(private val ctx: Context, private val meta: LxMeta, private val scr
 object LxResolver {
     private val hosts = ConcurrentHashMap<String, LxHost>()
 
-    fun resolve(ctx: Context, song: Song): String? {
+    fun resolve(ctx: Context, song: Song): String? = resolveQ(ctx, song, null)?.first
+
+    /** 返回 直链 to 实际档位；preferred 为用户所选档，优先试该档再逐档降。 */
+    fun resolveQ(ctx: Context, song: Song, preferred: String?): Pair<String, String>? {
         val lxPlatform = Platforms.lxSource[song.platform] ?: return null
         val sources = LxStore.ordered(ctx).filter { it.enabled }
         if (sources.isEmpty()) return null
@@ -553,14 +556,16 @@ object LxResolver {
                 LxStore.save(ctx, list)
             }
             val declared = host.qualitys[lxPlatform] ?: emptyList()
-            val qualities = listOf("flac24bit", "flac", "320k", "128k")
-                .filter { declared.isEmpty() || it in declared }
+            val all = listOf("master", "atmos", "flac24bit", "hires", "flac", "320k", "192k", "128k")
+            val ordered = if (preferred != null && preferred in all)
+                listOf(preferred) + all.filter { it != preferred } else all
+            val qualities = ordered.filter { declared.isEmpty() || it in declared }
             for (q in qualities) {
                 if (System.currentTimeMillis() > deadline) break
                 val url = host.musicUrl(lxPlatform, q, song)
                 if (url != null) {
                     AppLog.info("LX源", "《${meta.name}》取链成功 平台=$lxPlatform 档位=$q ${AppLog.safeUrl(url)}")
-                    return url
+                    return url to q
                 }
             }
         }

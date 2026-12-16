@@ -6,6 +6,16 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import android.app.DownloadManager
+import android.os.Build
+import android.os.Environment
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.webkit.JavascriptInterface
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -76,11 +86,55 @@ class MainActivity : Activity() {
     private var qualityText: TextView? = null
 
     private val imgCache = HashMap<String, Bitmap>()
+    private var currentUrl = ""
+    private var sleepAtMs = 0L
+    private var sleepAfterSong = false
+    private var stageOverlay: FrameLayout? = null
+    private var stageWeb: WebView? = null
+    private var stageReady = false
+    private var stageId = "001"
+    private var lastStageLine = -1
+    private var splashShown = false
+    private val cmdReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, intent: Intent) {
+            when (intent.getStringExtra(PlaybackService.EXTRA_CMD)) {
+                "play" -> if (!isPlaying) togglePlay()
+                "pause" -> if (isPlaying) togglePlay()
+                "next" -> next(auto = false)
+                "prev" -> prev()
+                "stop" -> { try { player?.pause() } catch (_: Exception) {}
+                    isPlaying = false; refreshPlayerUi(); stopService(
+                        Intent(this@MainActivity, PlaybackService::class.java)
+                            .setAction(PlaybackService.ACTION_STOP)) }
+                "seek" -> try { player?.seekTo(intent.getLongExtra("pos", 0).toInt()) }
+                    catch (_: Exception) {}
+            }
+        }
+    }
+    val stages = listOf(
+        "001" to ("粒子歌词" to "001-particle-lyrics.html"),
+        "002" to ("星际歌词" to "002-starfield-lyrics.html"),
+        "008" to ("静雪" to "008-snow-lyrics.html"),
+        "010" to ("余烬" to "010-embers-lyrics.html"),
+        "012" to ("光行洞穴" to "012-cave-lyrics.html"),
+        "020" to ("网格地平线" to "020-grid-horizon-lyrics.html"),
+        "027" to ("代码雨" to "027-code-rain-lyrics.html"),
+        "504" to ("已发送" to "504-imessage-lyric.html"),
+        "519" to ("琉璃幻境" to "519-prism-euphoria.html"),
+        "664" to ("歌词散字" to "664-lyric-scatter.html"))
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppLog.init(this)
-        AppLog.info("启动", "colder Android v1.0.0")
+        AppLog.info("启动", "colder Android v1.1.0")
+        stageId = getSharedPreferences("settings", MODE_PRIVATE).getString("stage", "001") ?: "001"
+        if (Build.VERSION.SDK_INT >= 33) {
+            try { requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 7) }
+            catch (_: Exception) {}
+        }
+        val filter = IntentFilter(PlaybackService.ACTION_CMD)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(cmdReceiver, filter, RECEIVER_NOT_EXPORTED)
+        else registerReceiver(cmdReceiver, filter)
         buildRoot()
         restoreMemory()
         showTab("home")
@@ -91,7 +145,7 @@ class MainActivity : Activity() {
         }
         thread {
             wallpaperPool = Api.wallpaperUrls(8)
-            runOnUiThread { playWallpaper(next = false) }
+            runOnUiThread { playWallpaper(next = false); showSplash() }
         }
         startTicker()
     }
@@ -189,6 +243,9 @@ class MainActivity : Activity() {
         playerOverlay = buildPlayerOverlay()
         playerOverlay.visibility = View.GONE
         root.addView(playerOverlay, FrameLayout.LayoutParams(-1, -1))
+        stageOverlay = buildStageOverlay()
+        stageOverlay?.visibility = View.GONE
+        root.addView(stageOverlay, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
     }
 
@@ -236,7 +293,7 @@ class MainActivity : Activity() {
 
     private fun songGrid(songs: List<Song>, onClick: (List<Song>, Int) -> Unit): GridView {
         val grid = GridView(this).apply {
-            numColumns = 3; horizontalSpacing = dp(12); verticalSpacing = dp(16)
+            numColumns = if (resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) 6 else 3; horizontalSpacing = dp(12); verticalSpacing = dp(16)
             setPadding(dp(16), dp(8), dp(16), dp(16)); clipToPadding = false
         }
         grid.adapter = object : BaseAdapter() {
@@ -433,6 +490,10 @@ class MainActivity : Activity() {
         col.addView(text("歌单", 26f, Color.WHITE, bold = true).apply {
             setPadding(dp(16), dp(18), dp(16), dp(8))
         })
+        col.addView(platformChips { showTab("playlists") })
+        val myBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(myBox)
+        buildMyPlaylists(myBox)
         col.addView(text("热门歌单（网易）", 16f, Color.WHITE, bold = true).apply {
             setPadding(dp(16), dp(6), dp(16), dp(6))
         })
@@ -497,7 +558,7 @@ class MainActivity : Activity() {
         cards.add((Platforms.roamingName[platform] ?: "私人漫游") to "roaming")
         charts.forEachIndexed { i, c -> cards.add(c.name to "chart:$i") }
         val grid = GridView(this).apply {
-            numColumns = 3; horizontalSpacing = dp(12); verticalSpacing = dp(16)
+            numColumns = if (resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) 6 else 3; horizontalSpacing = dp(12); verticalSpacing = dp(16)
             setPadding(dp(16), dp(8), dp(16), dp(16)); clipToPadding = false
         }
         val colors = listOf("#5B4BDB", "#DB4B6E", "#2E9E6B", "#DB8A4B", "#4B7FDB", "#8A4BDB")
@@ -685,14 +746,14 @@ class MainActivity : Activity() {
                 setPadding(dp(16), dp(14), dp(16), dp(14))
                 val lp = LinearLayout.LayoutParams(-1, -2)
                 lp.setMargins(dp(16), dp(4), dp(16), dp(4)); layoutParams = lp
-                setOnClickListener {
-                    toast("安卓版暂未接${Platforms.names[key]}登录，先用官方免费链+落雪兜底")
-                }
+                setOnClickListener { accountAction(key) }
             }
             row.addView(text(Platforms.names[key] ?: key, 15f).apply {
                 layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
             })
-            row.addView(text("未登录", 13f, Color.parseColor("#9A9AA5")))
+            val logged = Auth.isLoggedIn(this, key)
+            row.addView(text(if (logged) Auth.name(this, key).ifEmpty { "已登录" } else "未登录",
+                13f, if (logged) Color.parseColor("#7BD88F") else Color.parseColor("#9A9AA5")))
             col.addView(row)
         }
         col.addView(text("音源与设置", 16f, Color.WHITE, bold = true).apply {
@@ -700,6 +761,29 @@ class MainActivity : Activity() {
         })
         val lxCount = LxStore.load(this).size
         col.addView(menuRow("落雪自定义源", "已加 $lxCount 个 · 内置 pdone 17 源") { openSourceManage() })
+        col.addView(menuRow("我的收藏", "本地收藏 ${Favorites.all(this).size} 首 · 官方同步") {
+            val favs = Favorites.all(this)
+            if (favs.isEmpty()) toast("还没有收藏，播放器点喜欢收藏")
+            else openSongListPage("我的收藏") { favs }
+        })
+        listOf("netease", "qq", "kugou").forEach { key ->
+            col.addView(menuRow("${Platforms.names[key]}云盘",
+                if (Auth.isLoggedIn(this, key)) "点开加载云盘歌曲" else "先登录${Platforms.names[key]}") {
+                if (!Auth.isLoggedIn(this, key)) accountAction(key)
+                else openSongListPage("${Platforms.names[key]}云盘") {
+                    ExtraApi.cloudSongs(this, key)
+                }
+            })
+        }
+        col.addView(menuRow("音质选择", "当前 ${qualityLabel()}") { qualityDialog() })
+        col.addView(menuRow("定时关闭", sleepLabel()) { sleepDialog() })
+        col.addView(menuRow("清理缓存", "图片缓存与临时文件") {
+            imgCache.clear()
+            thread {
+                try { cacheDir.listFiles()?.forEach { it.deleteRecursively() } } catch (_: Exception) {}
+                runOnUiThread { toast("缓存已清理") }
+            }
+        })
         col.addView(menuRow("软件内日志", "看 / 复制 / 分享 / 清空") { openLogPage() })
         val memRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
@@ -719,10 +803,10 @@ class MainActivity : Activity() {
             }
         })
         col.addView(memRow)
-        col.addView(menuRow("关于 colder 安卓版", "v1.0.0 · 六平台+落雪源") {
-            AlertDialog.Builder(this).setTitle("colder 安卓版 v1.0.0")
+        col.addView(menuRow("关于 colder 安卓版", "v1.1.0 · 六平台+落雪源") {
+            AlertDialog.Builder(this).setTitle("colder 安卓版 v1.1.0")
                 .setMessage("网易/QQ/酷狗/汽水/波点/Apple Music 六平台，落雪源含内置 pdone 17 源最新优先。\n\n" +
-                    "未做：各平台登录、Apple Music 整首（安卓只有 30 秒试听）、舞台、云盘、评论/收藏同步。")
+                    "Apple Music 安卓只有 30 秒试听（无整首接口）；汽水/波点无官方排行榜与云盘接口，如实不显示。")
                 .setPositiveButton("好", null).show()
         })
         scroll.addView(col)
@@ -1100,6 +1184,25 @@ class MainActivity : Activity() {
         controls.addView(playerPlayBtn); controls.addView(nextBtn); controls.addView(loopBtn)
         col.addView(controls)
 
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
+            setPadding(dp(16), 0, dp(16), dp(10))
+        }
+        listOf<Pair<String, () -> Unit>>(
+            "♡ 喜欢" to { likeCurrent() },
+            "💬 评论" to { openComments() },
+            "👕 舞台" to { openStage() },
+            "⏰ 定时" to { sleepDialog() },
+            "⬇ 下载" to { downloadCurrent() }
+        ).forEach { (label, act) ->
+            actionRow.addView(btn(label) { act() }.apply {
+                textSize = 13f
+                layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply {
+                    setMargins(dp(3), 0, dp(3), 0)
+                }
+            })
+        }
+        col.addView(actionRow)
         val bottomRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
             setPadding(dp(24), 0, dp(24), dp(24))
@@ -1108,13 +1211,11 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         })
         bottomRow.addView(Space(this).apply { layoutParams = LinearLayout.LayoutParams(dp(12), 1) })
-        bottomRow.addView(btn("音质") {
-            AlertDialog.Builder(this)
-                .setTitle("音质")
-                .setMessage("官方链按平台免费档；落雪兜底按 flac24bit → flac → 320k → 128k 逐档试，" +
-                    "实际档位显示在播放器左上角。当前：${currentQualityLabel.ifEmpty { "未播放" }}")
-                .setPositiveButton("好", null).show()
-        }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
+        bottomRow.addView(btn("音质") { qualityDialog() }
+            .apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
+        bottomRow.addView(Space(this).apply { layoutParams = LinearLayout.LayoutParams(dp(12), 1) })
+        bottomRow.addView(btn("加入歌单") { addCurrentToPlaylist() }
+            .apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
         col.addView(bottomRow)
 
         overlay.addView(col, FrameLayout.LayoutParams(-1, -1))
@@ -1150,6 +1251,8 @@ class MainActivity : Activity() {
         loadImage(miniCover, song.cover)
         miniPlayBtn.text = if (isPlaying) "⏸" else "▶"
         updateBannerSong()
+        updateNotification(song)
+        if (stageOverlay?.visibility == View.VISIBLE) pushStageInit()
     }
 
     // ---------- 播放核心 ----------
@@ -1193,6 +1296,7 @@ class MainActivity : Activity() {
                     lyricAll?.text = if (lines.isEmpty()) "暂无歌词"
                     else lines.joinToString("\n") { it.second }
                     if (lines.isEmpty()) lyricCurrent?.text = "暂无歌词"
+                    if (stageOverlay?.visibility == View.VISIBLE) pushStageInit()
                 }
             }
         }
@@ -1204,12 +1308,12 @@ class MainActivity : Activity() {
         currentQualityLabel = "落雪取链中…"
         refreshPlayerUi()
         thread {
-            val url = LxResolver.resolve(this, song)
+            val res = LxResolver.resolveQ(this, song, preferredQuality())
             runOnUiThread {
                 if (queue.getOrNull(queueIndex) != song) return@runOnUiThread
-                if (url != null) {
-                    currentQualityLabel = "落雪源"
-                    playUrl(song, url, fromLx = true)
+                if (res != null) {
+                    currentQualityLabel = "落雪 ${res.second}"
+                    playUrl(song, res.first, fromLx = true)
                 } else {
                     toast("取链失败，跳下一首")
                     AppLog.warn("播放", "《${song.name}》官方+落雪都失败")
@@ -1220,6 +1324,7 @@ class MainActivity : Activity() {
     }
 
     private fun playUrl(song: Song, url: String, fromLx: Boolean) {
+        currentUrl = url
         try {
             player?.release()
             val mp = MediaPlayer()
@@ -1240,6 +1345,11 @@ class MainActivity : Activity() {
             }
             mp.setOnCompletionListener {
                 isPlaying = false
+                if (sleepAfterSong) {
+                    sleepAfterSong = false
+                    toast("定时关闭：已播完当前歌曲")
+                    refreshPlayerUi(); return@setOnCompletionListener
+                }
                 if (loopMode == 2) {
                     mp.seekTo(0); mp.start(); isPlaying = true
                 } else {
@@ -1421,8 +1531,17 @@ class MainActivity : Activity() {
                         updateLyric()
                         ticks++
                         if (ticks % 10 == 0) saveMemory() // 每 5 秒落盘
+                        if (stageOverlay?.visibility == View.VISIBLE && stageReady) {
+                            pushStageTick(pos / 1000.0)
+                        }
                     }
                 } catch (_: Exception) {}
+                if (sleepAtMs > 0 && System.currentTimeMillis() >= sleepAtMs) {
+                    sleepAtMs = 0
+                    try { player?.pause() } catch (_: Exception) {}
+                    isPlaying = false; refreshPlayerUi()
+                    toast("定时关闭已到时")
+                }
                 main.postDelayed(this, 500)
             }
         }
@@ -1447,16 +1566,591 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         saveMemory()
+        try { unregisterReceiver(cmdReceiver) } catch (_: Exception) {}
+        try { stopService(Intent(this, PlaybackService::class.java)
+            .setAction(PlaybackService.ACTION_STOP)) } catch (_: Exception) {}
         try { player?.release() } catch (_: Exception) {}
         super.onDestroy()
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (playerOverlay.visibility == View.VISIBLE) {
+        if (stageOverlay?.visibility == View.VISIBLE) {
+            stageOverlay?.visibility = View.GONE
+        } else if (playerOverlay.visibility == View.VISIBLE) {
             playerOverlay.visibility = View.GONE
         } else {
             super.onBackPressed()
         }
     }
+
+    // ---------- 账号登录 ----------
+    private fun accountAction(platformKey: String) {
+        val name = Platforms.names[platformKey] ?: platformKey
+        if (platformKey == "apple") {
+            val input = EditText(this).apply { hint = "粘贴 Music-User-Token（只存本机加密）" }
+            AlertDialog.Builder(this).setTitle("Apple Music 登录")
+                .setMessage("安卓无 Apple Music 整首播放接口，登录后仍是 30 秒试听；token 只存本机。")
+                .setView(input)
+                .setPositiveButton("保存") { _, _ ->
+                    val v = input.text.toString().trim()
+                    if (v.isNotEmpty()) {
+                        Auth.saveCookie(this, "apple", v)
+                        toast("已保存"); showTab("me")
+                    }
+                }
+                .setNeutralButton("退出登录") { _, _ -> Auth.logout(this, "apple"); showTab("me") }
+                .setNegativeButton("取消", null).show()
+            return
+        }
+        val logged = Auth.isLoggedIn(this, platformKey)
+        val items = if (logged) arrayOf("重新网页登录", "粘贴 Cookie 登录", "退出登录")
+            else arrayOf("网页登录（推荐）", "粘贴 Cookie 登录")
+        AlertDialog.Builder(this)
+            .setTitle("$name${if (logged) " · " + Auth.name(this, platformKey).ifEmpty { "已登录" } else " · 未登录"}")
+            .setItems(items) { _, which ->
+                when (items[which]) {
+                    "退出登录" -> { Auth.logout(this, platformKey); showTab("me") }
+                    "粘贴 Cookie 登录" -> pasteCookieDialog(platformKey)
+                    else -> webLogin(platformKey)
+                }
+            }.show()
+    }
+
+    private fun pasteCookieDialog(platformKey: String) {
+        val input = EditText(this).apply {
+            hint = "粘贴 ${Platforms.names[platformKey]} Cookie（只存本机加密，不外发）"
+            minLines = 3
+        }
+        AlertDialog.Builder(this).setTitle("粘贴 Cookie").setView(input)
+            .setPositiveButton("保存并验证") { _, _ ->
+                val v = input.text.toString().trim()
+                if (v.isEmpty()) return@setPositiveButton
+                Auth.saveCookie(this, platformKey, v)
+                thread {
+                    val nick = Auth.fetchAccount(this, platformKey)
+                    runOnUiThread {
+                        toast(if (nick != null) "登录成功：$nick" else "已保存，账号校验未通过（可能已过期）")
+                        showTab("me")
+                    }
+                }
+            }.setNegativeButton("取消", null).show()
+    }
+
+    private fun webLogin(platformKey: String) {
+        val url = Auth.loginUrls[platformKey] ?: return
+        val box = FrameLayout(this).apply { setBackgroundColor(Color.WHITE) }
+        val web = WebView(this).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.userAgentString = Http.UA
+            webChromeClient = WebChromeClient()
+            webViewClient = WebViewClient()
+        }
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
+        box.addView(web, FrameLayout.LayoutParams(-1, -1))
+        val doneBtn = btn("登录好了，保存") { }
+        val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(12), dp(16), dp(8)); setBackgroundColor(Color.parseColor("#121218"))
+        }
+        head.addView(text("‹", 30f).apply {
+            setPadding(dp(10), 0, dp(10), 0)
+            setOnClickListener { showTab("me") }
+        })
+        head.addView(text("${Platforms.names[platformKey]}登录", 19f, Color.WHITE, bold = true).apply {
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        })
+        head.addView(doneBtn)
+        wrap.addView(head)
+        wrap.addView(box, LinearLayout.LayoutParams(-1, 0, 1f))
+        pageBox.removeAllViews()
+        pageBox.addView(wrap, FrameLayout.LayoutParams(-1, -1))
+        web.loadUrl(url)
+        doneBtn.setOnClickListener {
+            CookieManager.getInstance().flush()
+            val parts = (Auth.cookieUrls[platformKey] ?: emptyList())
+                .mapNotNull { CookieManager.getInstance().getCookie(it) }
+            val merged = parts.joinToString("; ").split(";").map { it.trim() }
+                .filter { it.contains("=") }.distinctBy { it.substringBefore("=") }
+                .joinToString("; ")
+            if (merged.isEmpty()) {
+                toast("没读到登录 Cookie，先在网页里完成登录再点保存")
+                return@setOnClickListener
+            }
+            Auth.saveCookie(this, platformKey, merged)
+            thread {
+                val nick = Auth.fetchAccount(this, platformKey)
+                runOnUiThread {
+                    toast(if (nick != null) "登录成功：$nick"
+                        else "已保存登录态，账号校验未通过（可重试或粘贴 Cookie）")
+                    showTab("me")
+                }
+            }
+        }
+    }
+
+    // ---------- 我的歌单 ----------
+    private fun buildMyPlaylists(box: LinearLayout) {
+        val p = platform
+        box.addView(text("我的歌单（${Platforms.names[p]}）", 16f, Color.WHITE, bold = true).apply {
+            setPadding(dp(16), dp(6), dp(16), dp(6))
+        })
+        if (!Auth.isLoggedIn(this, p)) {
+            box.addView(menuRow("未登录${Platforms.names[p]}", "点我登录后同步我的歌单") {
+                accountAction(p)
+            })
+            return
+        }
+        val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(listBox)
+        listBox.addView(text("加载中…", 13f, Color.parseColor("#9A9AA5")).apply {
+            setPadding(dp(16), dp(6), dp(16), dp(6))
+        })
+        box.addView(btn("＋ 新建歌单") {
+            val input = EditText(this).apply { hint = "歌单名" }
+            AlertDialog.Builder(this).setTitle("新建歌单").setView(input)
+                .setPositiveButton("新建") { _, _ ->
+                    val name = input.text.toString().trim()
+                    if (name.isEmpty()) return@setPositiveButton
+                    thread {
+                        val msg = ExtraApi.createPlaylist(this, p, name)
+                        runOnUiThread { toast(msg); showTab("playlists") }
+                    }
+                }.setNegativeButton("取消", null).show()
+        }.apply {
+            val lp = LinearLayout.LayoutParams(-1, -2)
+            lp.setMargins(dp(16), dp(6), dp(16), dp(6)); layoutParams = lp
+        })
+        thread {
+            val playlists = ExtraApi.myPlaylists(this, p)
+            runOnUiThread {
+                listBox.removeAllViews()
+                if (playlists.isEmpty()) {
+                    listBox.addView(text("暂无我的歌单（接口无数据或该平台暂不支持）",
+                        13f, Color.parseColor("#9A9AA5")).apply {
+                        setPadding(dp(16), dp(6), dp(16), dp(6))
+                    })
+                }
+                playlists.forEach { pl ->
+                    val row = menuRow(pl.name, "${pl.count} 首 · 长按删除") {
+                        if (p == "netease") {
+                            openSongListPage(pl.name) { neteasePlaylistSongsPublic(pl.id) }
+                        } else toast("${Platforms.names[p]}歌单详情暂未接")
+                    }
+                    row.setOnLongClickListener {
+                        AlertDialog.Builder(this).setTitle("删除歌单《${pl.name}》？")
+                            .setPositiveButton("删除") { _, _ ->
+                                thread {
+                                    val msg = ExtraApi.deletePlaylist(this, p, pl.id)
+                                    runOnUiThread { toast(msg); showTab("playlists") }
+                                }
+                            }.setNegativeButton("取消", null).show()
+                        true
+                    }
+                    listBox.addView(row)
+                }
+            }
+        }
+    }
+
+    private fun neteasePlaylistSongsPublic(id: String): List<Song> {
+        val songs = ArrayList<Song>()
+        try {
+            val r = Http.get("https://music.163.com/api/playlist/detail?id=$id",
+                mapOf("Referer" to "https://music.163.com/",
+                    "Cookie" to Auth.cookie(this, "netease")))
+            val tracks = JSONObject(r).optJSONObject("result")?.optJSONArray("tracks")
+            if (tracks != null) for (i in 0 until tracks.length()) {
+                val s = tracks.getJSONObject(i)
+                val artists = s.optJSONArray("artists")
+                val singer = if (artists != null) (0 until artists.length())
+                    .joinToString("、") { artists.getJSONObject(it).optString("name") } else ""
+                songs.add(Song("netease", s.optLong("id").toString(), s.optString("name"),
+                    singer, s.optJSONObject("album")?.optString("name") ?: "",
+                    s.optJSONObject("album")?.optString("picUrl") ?: "",
+                    s.optInt("duration") / 1000))
+            }
+        } catch (e: Exception) { AppLog.warn("歌单", "详情失败 ${e.message}") }
+        return songs
+    }
+
+    // ---------- 喜欢 / 评论 / 加入歌单 / 下载 ----------
+    private fun likeCurrent() {
+        val song = queue.getOrNull(queueIndex) ?: run { toast("先选一首歌"); return }
+        val like = !Favorites.contains(this, song)
+        toast(if (like) "收藏中…" else "取消收藏中…")
+        thread {
+            val msg = ExtraApi.toggleLike(this, song, like)
+            runOnUiThread { toast(msg) }
+        }
+    }
+
+    private fun openComments() {
+        val song = queue.getOrNull(queueIndex) ?: run { toast("先选一首歌"); return }
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val list = ListView(this)
+        col.addView(text("《${song.name}》评论", 17f, Color.WHITE, bold = true).apply {
+            setPadding(dp(16), dp(14), dp(16), dp(8))
+        })
+        col.addView(list, LinearLayout.LayoutParams(-1, dp(380)))
+        val inputRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(12))
+        }
+        val input = EditText(this).apply {
+            hint = "写评论（需登录该平台）"
+            setTextColor(Color.WHITE); setHintTextColor(Color.parseColor("#9A9AA5"))
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        }
+        inputRow.addView(input)
+        inputRow.addView(btn("发表") {
+            val text = input.text.toString().trim()
+            if (text.isEmpty()) return@btn
+            thread {
+                val msg = ExtraApi.postComment(this, song, text)
+                runOnUiThread { toast(msg) }
+            }
+        })
+        col.addView(inputRow)
+        val dialog = AlertDialog.Builder(this).setView(col)
+            .setNegativeButton("关闭", null).show()
+        list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1,
+            listOf("评论加载中…"))
+        thread {
+            val comments = ExtraApi.comments(this, song)
+            runOnUiThread {
+                list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1,
+                    if (comments.isEmpty())
+                        listOf("暂无评论（${Platforms.names[song.platform]}无公开评论接口或接口空）")
+                    else comments.map { "${it.user}：${it.text}  ♥${it.liked}" })
+            }
+        }
+    }
+
+    private fun addCurrentToPlaylist() {
+        val song = queue.getOrNull(queueIndex) ?: run { toast("先选一首歌"); return }
+        if (!Auth.isLoggedIn(this, song.platform)) {
+            toast("先登录${Platforms.names[song.platform]}"); accountAction(song.platform); return
+        }
+        toast("加载我的歌单…")
+        thread {
+            val playlists = ExtraApi.myPlaylists(this, song.platform)
+            runOnUiThread {
+                if (playlists.isEmpty()) { toast("没有可加入的歌单"); return@runOnUiThread }
+                AlertDialog.Builder(this).setTitle("加入歌单")
+                    .setItems(playlists.map { it.name }.toTypedArray()) { _, pos ->
+                        thread {
+                            val msg = ExtraApi.addToPlaylist(this, song, playlists[pos].id)
+                            runOnUiThread { toast(msg) }
+                        }
+                    }.setNegativeButton("取消", null).show()
+            }
+        }
+    }
+
+    private fun downloadCurrent() {
+        val song = queue.getOrNull(queueIndex) ?: run { toast("先选一首歌"); return }
+        if (currentUrl.isEmpty()) { toast("还没取到播放直链，先播放再下载"); return }
+        try {
+            val ext = when {
+                currentUrl.contains(".flac", true) -> "flac"
+                currentUrl.contains(".m4a", true) -> "m4a"
+                else -> "mp3"
+            }
+            val req = DownloadManager.Request(Uri.parse(currentUrl))
+                .setTitle("${song.name} - ${song.singer}")
+                .setDescription("colder 下载")
+                .setNotificationVisibility(
+                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalPublicDir(Environment.DIRECTORY_MUSIC,
+                    "colder/${song.name}-${song.singer}.$ext")
+            (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(req)
+            toast("已开始下载到 Music/colder")
+            AppLog.info("下载", "《${song.name}》已加入下载队列")
+        } catch (e: Exception) {
+            AppLog.warn("下载", "失败 ${e.message}")
+            toast("下载失败：${e.message}")
+        }
+    }
+
+    // ---------- 音质 / 定时 ----------
+    private fun qualityOptions() = listOf(
+        "128k" to "标准 128K", "192k" to "高品质 192K", "320k" to "极高 320K",
+        "flac" to "无损 FLAC", "hires" to "高解析 Hi-Res",
+        "master" to "臻品母带", "atmos" to "全景声")
+    private fun preferredQuality(): String =
+        getSharedPreferences("settings", MODE_PRIVATE).getString("quality", "flac") ?: "flac"
+    private fun qualityLabel(): String =
+        qualityOptions().firstOrNull { it.first == preferredQuality() }?.second ?: "无损 FLAC"
+
+    private fun qualityDialog() {
+        val opts = qualityOptions()
+        val cur = opts.indexOfFirst { it.first == preferredQuality() }
+        AlertDialog.Builder(this).setTitle("音质（当前实际：${currentQualityLabel.ifEmpty { "未播放" }}）")
+            .setSingleChoiceItems(opts.map { it.second }.toTypedArray(), cur) { d, pos ->
+                getSharedPreferences("settings", MODE_PRIVATE).edit()
+                    .putString("quality", opts[pos].first).apply()
+                toast("已选${opts[pos].second}，切歌生效；当前歌重新取链")
+                d.dismiss()
+                if (queue.getOrNull(queueIndex) != null && isPlaying) {
+                    pendingSeekMs = try { player?.currentPosition ?: 0 } catch (_: Exception) { 0 }
+                    startCurrent()
+                }
+            }.setNegativeButton("取消", null).show()
+    }
+
+    private fun sleepLabel(): String = when {
+        sleepAfterSong -> "播完当前歌曲后停"
+        sleepAtMs > System.currentTimeMillis() ->
+            "剩余 ${(sleepAtMs - System.currentTimeMillis()) / 60000} 分钟"
+        else -> "未开启"
+    }
+
+    private fun sleepDialog() {
+        val opts = listOf("15 分钟", "30 分钟", "45 分钟", "60 分钟", "90 分钟",
+            "播完当前歌曲", "取消定时")
+        AlertDialog.Builder(this).setTitle("定时关闭（${sleepLabel()}）")
+            .setItems(opts.toTypedArray()) { _, pos ->
+                when (pos) {
+                    5 -> { sleepAfterSong = true; sleepAtMs = 0; toast("播完当前歌曲后停") }
+                    6 -> { sleepAfterSong = false; sleepAtMs = 0; toast("定时已取消") }
+                    else -> {
+                        val mins = listOf(15, 30, 45, 60, 90)[pos]
+                        sleepAfterSong = false
+                        sleepAtMs = System.currentTimeMillis() + mins * 60_000L
+                        toast("$mins 分钟后停")
+                    }
+                }
+            }.show()
+    }
+
+    // ---------- 通知栏 ----------
+    private fun updateNotification(song: Song) {
+        try {
+            val pos = try { player?.currentPosition ?: 0 } catch (_: Exception) { 0 }
+            val dur = try { player?.duration ?: 0 } catch (_: Exception) { 0 }
+            val intent = Intent(this, PlaybackService::class.java)
+                .setAction(PlaybackService.ACTION_UPDATE)
+                .putExtra("title", song.name).putExtra("singer", song.singer)
+                .putExtra("cover", song.cover).putExtra("playing", isPlaying)
+                .putExtra("pos", pos.toLong()).putExtra("dur", dur.toLong())
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent)
+            else startService(intent)
+        } catch (e: Exception) {
+            AppLog.warn("通知栏", "更新失败 ${e.message}")
+        }
+    }
+
+    // ---------- 开幕 ----------
+    private fun showSplash() {
+        if (splashShown || wallpaperPool.isEmpty()) return
+        splashShown = true
+        val root = window.decorView as? ViewGroup ?: return
+        val splash = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        val video = VideoView(this)
+        splash.addView(video, FrameLayout.LayoutParams(-1, -1))
+        root.addView(splash, ViewGroup.LayoutParams(-1, -1))
+        try {
+            video.setVideoURI(Uri.parse(wallpaperPool.random()))
+            video.setOnPreparedListener { mp ->
+                mp.isLooping = true; mp.setVolume(0f, 0f); video.start()
+            }
+        } catch (_: Exception) {}
+        val dismiss = {
+            try { video.stopPlayback() } catch (_: Exception) {}
+            root.removeView(splash)
+        }
+        splash.setOnClickListener { dismiss() }
+        main.postDelayed({ if (splash.parent != null) dismiss() }, 2600)
+    }
+
+    // ---------- 舞台 ----------
+    private inner class StageBridgeJs {
+        @JavascriptInterface
+        fun postMessage(json: String) {
+            try {
+                val o = JSONObject(json)
+                when (o.optString("type")) {
+                    "ready" -> runOnUiThread {
+                        if (!stageReady) {
+                            stageReady = true
+                            pushStageInit()
+                            AppLog.info("舞台", "$stageId ready")
+                        }
+                    }
+                    "key" -> runOnUiThread { togglePlay() }
+                    "error" -> AppLog.warn("舞台", "JS 错误")
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun buildStageOverlay(): FrameLayout {
+        val overlay = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        val web = WebView(this).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.allowFileAccess = true
+            @Suppress("DEPRECATION")
+            settings.allowFileAccessFromFileURLs = true
+            @Suppress("DEPRECATION")
+            settings.allowUniversalAccessFromFileURLs = true
+            settings.mediaPlaybackRequiresUserGesture = true
+            setBackgroundColor(Color.BLACK)
+            webChromeClient = WebChromeClient()
+            webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView, url: String) {
+                    view.evaluateJavascript(
+                        "window.__liziAndroid=true;" +
+                        "(function(){if(window.__colderFwd)return;window.__colderFwd=1;" +
+                        "window.addEventListener('message',function(e){var d=e.data;" +
+                        "if(!d||d.__c100!==1)return;" +
+                        "if(['ready','activity','key','error'].indexOf(d.type)<0)return;" +
+                        "try{colderStage.postMessage(JSON.stringify({type:d.type,payload:d.payload||null}))}catch(_){}});})();" +
+                        "(function(){var st=document.createElement('style');" +
+                        "st.textContent='#hint,#meta,.meta,#boot,#panel{display:none!important}'+" +
+                        "'.screen>.sbar,.screen>.nav,.screen>.hd,.screen>.rec,.screen>.bar,.screen>.home{display:none!important}';" +
+                        "document.head.appendChild(st);})();", null)
+                    // ready 兜底：2 秒没收到当 ready
+                    main.postDelayed({
+                        if (!stageReady && stageOverlay?.visibility == View.VISIBLE) {
+                            stageReady = true; pushStageInit()
+                        }
+                    }, 2000)
+                }
+            }
+            addJavascriptInterface(StageBridgeJs(), "colderStage")
+        }
+        stageWeb = web
+        overlay.addView(web, FrameLayout.LayoutParams(-1, -1))
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(14), dp(12), dp(8))
+            layoutParams = FrameLayout.LayoutParams(-1, -2, Gravity.TOP)
+        }
+        head.addView(text("‹", 30f).apply {
+            setPadding(dp(10), 0, dp(10), 0)
+            setShadowLayer(6f, 0f, 2f, Color.BLACK)
+            setOnClickListener { stageOverlay?.visibility = View.GONE }
+        })
+        head.addView(text("舞台", 18f, Color.WHITE, bold = true).apply {
+            setShadowLayer(6f, 0f, 2f, Color.BLACK)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        })
+        head.addView(btn("⏮") { prev() })
+        head.addView(btn("⏯") { togglePlay() }.apply {
+            (layoutParams as? LinearLayout.LayoutParams)?.setMargins(dp(6), 0, dp(6), 0)
+        })
+        head.addView(btn("⏭") { next(auto = false) })
+        head.addView(btn("九宫格") { stagePicker() }.apply {
+            (layoutParams as? LinearLayout.LayoutParams)?.setMargins(dp(6), 0, 0, 0)
+        })
+        overlay.addView(head)
+        return overlay
+    }
+
+    private fun stagePicker() {
+        val names = stages.map { "${it.first} ${it.second.first}" }.toTypedArray()
+        val cur = stages.indexOfFirst { it.first == stageId }
+        AlertDialog.Builder(this).setTitle("选择舞台")
+            .setSingleChoiceItems(names, cur) { d, pos ->
+                stageId = stages[pos].first
+                getSharedPreferences("settings", MODE_PRIVATE).edit()
+                    .putString("stage", stageId).apply()
+                d.dismiss()
+                loadStage()
+            }.setNegativeButton("关闭舞台") { _, _ ->
+                stageOverlay?.visibility = View.GONE
+            }.show()
+    }
+
+    private fun openStage() {
+        if (queue.getOrNull(queueIndex) == null) { toast("先选一首歌"); return }
+        stageOverlay?.visibility = View.VISIBLE
+        loadStage()
+    }
+
+    private fun loadStage() {
+        val file = stages.firstOrNull { it.first == stageId }?.second?.second ?: return
+        stageReady = false
+        lastStageLine = -1
+        AppLog.info("舞台", "加载 $stageId $file")
+        stageWeb?.loadUrl("file:///android_asset/stages/$file")
+    }
+
+    private fun stagePost(type: String, payload: JSONObject) {
+        val web = stageWeb ?: return
+        val envelope = JSONObject().apply {
+            put("__c100", 1); put("type", type); put("payload", payload)
+        }.toString()
+        val b64 = android.util.Base64.encodeToString(
+            envelope.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        web.evaluateJavascript(
+            "window.dispatchEvent(new MessageEvent('message',{data:JSON.parse(" +
+                "new TextDecoder().decode(Uint8Array.from(atob('$b64')," +
+                "function(c){return c.charCodeAt(0)})))}));", null)
+    }
+
+    private fun pushStageInit() {
+        val song = queue.getOrNull(queueIndex) ?: return
+        val lines = org.json.JSONArray()
+        lyricLines.forEachIndexed { i, (t, text) ->
+            val nextT = lyricLines.getOrNull(i + 1)?.first
+            val dur = if (nextT != null) maxOf(0.4, (nextT - t) / 1000.0) else 6.0
+            lines.put(JSONObject().apply {
+                put("t", t / 1000.0); put("dur", dur); put("text", text)
+            })
+        }
+        val payload = JSONObject().apply {
+            put("song", JSONObject().apply {
+                put("id", song.id); put("name", song.name)
+                put("album", song.album); put("artists", song.singer); put("cover", "")
+            })
+            put("accent", org.json.JSONArray(listOf(150, 165, 255)))
+            put("lines", lines)
+            put("duration", song.durationSec)
+        }
+        stagePost("init", payload)
+        // 封面 data URI 补发（504/519/664 用）
+        if (song.cover.isNotEmpty()) {
+            thread {
+                try {
+                    val bytes = java.net.URL(song.cover).openStream().readBytes()
+                    if (bytes.size in 1..600_000) {
+                        val uri = "data:image/jpeg;base64," +
+                            android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                        runOnUiThread {
+                            if (stageOverlay?.visibility == View.VISIBLE &&
+                                queue.getOrNull(queueIndex) == song) {
+                                payload.getJSONObject("song").put("cover", uri)
+                                stagePost("init", payload)
+                            }
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private fun pushStageTick(timeSec: Double) {
+        stagePost("tick", JSONObject().apply {
+            put("time", timeSec); put("playing", isPlaying)
+        })
+        val posMs = (timeSec * 1000).toLong()
+        val idx = lyricLines.indexOfLast { it.first <= posMs }
+        if (idx != lastStageLine && idx >= 0) {
+            lastStageLine = idx
+            stagePost("beat", JSONObject().apply {
+                put("index", idx); put("level", if (isPlaying) 1 else 0)
+            })
+            stagePost("live", JSONObject().apply {
+                put("bpm", 0); put("level", 0); put("bass", 0)
+                put("mid", 0); put("treble", 0); put("playing", isPlaying)
+            })
+        }
+    }
+
 }
