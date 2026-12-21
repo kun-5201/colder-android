@@ -119,14 +119,13 @@ class MainActivity : Activity() {
         "012" to ("光行洞穴" to "012-cave-lyrics.html"),
         "020" to ("网格地平线" to "020-grid-horizon-lyrics.html"),
         "027" to ("代码雨" to "027-code-rain-lyrics.html"),
-        "504" to ("已发送" to "504-imessage-lyric.html"),
         "519" to ("琉璃幻境" to "519-prism-euphoria.html"),
         "664" to ("歌词散字" to "664-lyric-scatter.html"))
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppLog.init(this)
-        AppLog.info("启动", "colder Android v1.1.0")
+        AppLog.info("启动", "colder Android v1.2.0（同步 iOS v1.0.81）")
         stageId = getSharedPreferences("settings", MODE_PRIVATE).getString("stage", "001") ?: "001"
         if (Build.VERSION.SDK_INT >= 33) {
             try { requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 7) }
@@ -148,6 +147,7 @@ class MainActivity : Activity() {
             runOnUiThread { playWallpaper(next = false); showSplash() }
         }
         startTicker()
+        thread { AutoClaim.run(this, "启动") }
     }
 
     // ---------- 基础 UI 工具 ----------
@@ -752,13 +752,48 @@ class MainActivity : Activity() {
                 layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
             })
             val logged = Auth.isLoggedIn(this, key)
-            row.addView(text(if (logged) Auth.name(this, key).ifEmpty { "已登录" } else "未登录",
-                13f, if (logged) Color.parseColor("#7BD88F") else Color.parseColor("#9A9AA5")))
+            val acctText = text(if (logged) Auth.name(this, key).ifEmpty { "已登录" } else "未登录",
+                13f, if (logged) Color.parseColor("#7BD88F") else Color.parseColor("#9A9AA5"))
+            row.addView(acctText)
             col.addView(row)
+            if (logged) thread {
+                val lv = Levels.fetch(this, key)
+                if (lv != null) runOnUiThread {
+                    acctText.text = acctText.text.toString() + " · Lv$lv"
+                }
+            }
         }
         col.addView(text("音源与设置", 16f, Color.WHITE, bold = true).apply {
             setPadding(dp(16), dp(16), dp(16), dp(6))
         })
+        col.addView(menuRow("模组", "Folium 市场 · 已装 ${Mods.installed(this).size} 个，自己挑着下") { openModsPage() })
+        col.addView(menuRow("听歌足迹", "总时长 ${Footprint.fmtDuration(Footprint.totalSeconds(this))} · 已听 ${Footprint.listenedDays(this)} 天") { openFootprintPage() })
+        val claimRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            background = rounded(Color.parseColor("#1C1C24"), 14)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            val lp = LinearLayout.LayoutParams(-1, -2)
+            lp.setMargins(dp(16), dp(4), dp(16), dp(4)); layoutParams = lp
+        }
+        val claimInfo = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        }
+        claimInfo.addView(text("自动领取", 15f))
+        val claimStatus = text("概念版+网易签到 · ${AutoClaim.status(this)}", 12f, Color.parseColor("#9A9AA5"))
+        claimInfo.addView(claimStatus)
+        claimRow.addView(claimInfo)
+        claimRow.addView(Switch(this).apply {
+            isChecked = AutoClaim.enabled(this@MainActivity)
+            setOnCheckedChangeListener { _, v ->
+                AutoClaim.setEnabled(this@MainActivity, v)
+                if (v) thread {
+                    val st = AutoClaim.run(this@MainActivity, "手动开开关")
+                    runOnUiThread { claimStatus.text = "概念版+网易签到 · $st" }
+                }
+            }
+        })
+        col.addView(claimRow)
         val lxCount = LxStore.load(this).size
         col.addView(menuRow("落雪自定义源", "已加 $lxCount 个 · 内置 pdone 17 源") { openSourceManage() })
         col.addView(menuRow("我的收藏", "本地收藏 ${Favorites.all(this).size} 首 · 官方同步") {
@@ -803,10 +838,10 @@ class MainActivity : Activity() {
             }
         })
         col.addView(memRow)
-        col.addView(menuRow("关于 colder 安卓版", "v1.1.0 · 六平台+落雪源") {
-            AlertDialog.Builder(this).setTitle("colder 安卓版 v1.1.0")
+        col.addView(menuRow("关于 colder 安卓版", "v1.2.0 · 同步 iOS v1.0.81") {
+            AlertDialog.Builder(this).setTitle("colder 安卓版 v1.2.0")
                 .setMessage("网易/QQ/酷狗/汽水/波点/Apple Music 六平台，落雪源含内置 pdone 17 源最新优先。\n\n" +
-                    "Apple Music 安卓只有 30 秒试听（无整首接口）；汽水/波点无官方排行榜与云盘接口，如实不显示。")
+                    "安卓差异如实标注：网页登录+粘贴 Cookie；Apple Music 只有 30 秒试听（无整首接口）；通知栏代灵动岛；波点无官方排行榜与云盘接口。模组/足迹/等级/汽水榜/自动领取已同步 iOS v1.0.81。")
                 .setPositiveButton("好", null).show()
         })
         scroll.addView(col)
@@ -825,6 +860,224 @@ class MainActivity : Activity() {
         row.addView(text(title, 15f))
         row.addView(text(sub, 12f, Color.parseColor("#9A9AA5")))
         return row
+    }
+
+
+    // ---------- 模组市场（Folium，同 iOS v1.0.80/81） ----------
+    private fun pageHead(title: String, back: () -> Unit): LinearLayout {
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(14), dp(16), dp(8))
+        }
+        head.addView(text("‹", 30f).apply {
+            setPadding(dp(10), 0, dp(10), 0); setOnClickListener { back() }
+        })
+        head.addView(text(title, 20f, Color.WHITE, bold = true).apply {
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        })
+        return head
+    }
+
+    private fun openModsPage() {
+        pageBox.removeAllViews()
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val head = pageHead("模组") { showTab("me") }
+        head.addView(btn("本地 zip") {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
+            }
+            startActivityForResult(intent, 1002)
+        })
+        col.addView(head)
+        val installed = Mods.installed(this)
+        col.addView(text("已安装 ${installed.size} 个", 16f, Color.WHITE, bold = true).apply {
+            setPadding(dp(16), dp(8), dp(16), dp(4))
+        })
+        val stageIdNow = Mods.stageModId(this)
+        installed.forEach { mod ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                background = rounded(Color.parseColor("#1C1C24"), 14)
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+                val lp = LinearLayout.LayoutParams(-1, -2)
+                lp.setMargins(dp(16), dp(4), dp(16), dp(4)); layoutParams = lp
+            }
+            val info = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            }
+            info.addView(text(mod.name, 15f))
+            info.addView(text("v${mod.version} · ${mod.category}" +
+                if (mod.id == stageIdNow) " · 当前舞台" else "",
+                12f, Color.parseColor("#9A9AA5")))
+            row.addView(info)
+            row.addView(btn("设舞台") {
+                Mods.setStageModId(this, mod.id); toast("已设为舞台模组"); openModsPage()
+            })
+            row.addView(Switch(this).apply {
+                isChecked = mod.enabled
+                setOnCheckedChangeListener { _, v -> Mods.setEnabled(this@MainActivity, mod.id, v) }
+            })
+            row.addView(text("卸载", 13f, Color.parseColor("#FF7B7B")).apply {
+                setPadding(dp(8), dp(6), dp(4), dp(6))
+                setOnClickListener { Mods.uninstall(this@MainActivity, mod.id); openModsPage() }
+            })
+            col.addView(row)
+        }
+        col.addView(text("市场 · 自己想要哪个下载哪个", 16f, Color.WHITE, bold = true).apply {
+            setPadding(dp(16), dp(14), dp(16), dp(4))
+        })
+        val box = FrameLayout(this)
+        box.addView(loadingPage("市场加载中…"), FrameLayout.LayoutParams(-1, -1))
+        col.addView(box, LinearLayout.LayoutParams(-1, 0, 1f))
+        pageBox.addView(col, FrameLayout.LayoutParams(-1, -1))
+        thread {
+            val catalog = try { Mods.catalog() } catch (e: Exception) {
+                AppLog.warn("模组", "市场拉取失败 ${e.message}"); emptyList()
+            }
+            runOnUiThread {
+                box.removeAllViews()
+                if (catalog.isEmpty()) {
+                    box.addView(loadingPage("市场拉取失败，看日志"), FrameLayout.LayoutParams(-1, -1))
+                    return@runOnUiThread
+                }
+                val installedIds = Mods.installed(this).map { it.id }.toSet()
+                val list = ListView(this)
+                list.adapter = object : BaseAdapter() {
+                    override fun getCount() = catalog.size
+                    override fun getItem(p: Int) = catalog[p]
+                    override fun getItemId(p: Int) = p.toLong()
+                    override fun getView(p: Int, convert: View?, parent: ViewGroup): View {
+                        val m = catalog[p]
+                        val row = LinearLayout(this@MainActivity).apply {
+                            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                            setPadding(dp(16), dp(12), dp(16), dp(12))
+                        }
+                        val info = LinearLayout(this@MainActivity).apply {
+                            orientation = LinearLayout.VERTICAL
+                            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                        }
+                        info.addView(text(m.name, 15f))
+                        info.addView(text("${m.version} · ${m.author} · ${m.category}" +
+                            if (m.hasMain) " · 含桌面部分（手机该部分不可用）" else "",
+                            12f, Color.parseColor("#9A9AA5")))
+                        if (m.desc.isNotEmpty()) info.addView(text(m.desc.take(80), 12f,
+                            Color.parseColor("#9A9AA5")).apply { maxLines = 2 })
+                        if (m.permissions.isNotEmpty()) info.addView(text(
+                            "权限：${m.permissions.joinToString("、")}", 11f,
+                            Color.parseColor("#E8A13A")))
+                        row.addView(info)
+                        val done = m.id in installedIds
+                        row.addView(btn(if (done) "已装" else "安装") {
+                            if (!done) {
+                                toast("下载 ${m.name}…")
+                                thread {
+                                    val msg = Mods.install(this@MainActivity, m)
+                                    runOnUiThread { toast(msg); openModsPage() }
+                                }
+                            }
+                        })
+                        return row
+                    }
+                }
+                box.addView(list, FrameLayout.LayoutParams(-1, -1))
+            }
+        }
+    }
+
+    // ---------- 听歌足迹（同 iOS v1.0.76-78） ----------
+    private fun openFootprintPage() {
+        pageBox.removeAllViews()
+        val scroll = ScrollView(this)
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(pageHead("听歌足迹") { showTab("me") })
+        fun stat(title: String, value: String) {
+            col.addView(menuRow(title, value) {})
+        }
+        stat("总听歌时长（colder 全平台整合）",
+            Footprint.fmtDuration(Footprint.totalSeconds(this)))
+        stat("本周 / 本月 / 本年",
+            "${Footprint.fmtDuration(Footprint.periodSeconds(this, 7))} / " +
+            "${Footprint.fmtDuration(Footprint.periodSeconds(this, 30))} / " +
+            Footprint.fmtDuration(Footprint.periodSeconds(this, 365)))
+        stat("已听天数", "${Footprint.listenedDays(this)} 天（自本版起记，重启保留）")
+        // 每日柱状（最近 7 天文字柱）
+        val daily = Footprint.daily(this)
+        val cal = java.util.Calendar.getInstance()
+        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.CHINA)
+        val days = (0 until 7).map {
+            val d = fmt.format(cal.time); cal.add(java.util.Calendar.DAY_OF_YEAR, -1); d
+        }.reversed()
+        val maxSec = days.maxOfOrNull { daily[it] ?: 0 }?.coerceAtLeast(1) ?: 1
+        col.addView(text("每日听歌（最近 7 天）", 16f, Color.WHITE, bold = true).apply {
+            setPadding(dp(16), dp(14), dp(16), dp(6))
+        })
+        days.forEach { d ->
+            val sec = daily[d] ?: 0
+            val bar = "█".repeat(((sec * 20) / maxSec).toInt().coerceIn(0, 20))
+            col.addView(text("${d.takeLast(5)} $bar ${Footprint.fmtDuration(sec)}", 13f,
+                Color.parseColor("#C9C9D4")).apply { setPadding(dp(16), dp(2), dp(16), dp(2)) })
+        }
+        val tops = Footprint.topSongs(this, 3)
+        col.addView(text("单曲 TOP3（点播整列连播）", 16f, Color.WHITE, bold = true).apply {
+            setPadding(dp(16), dp(14), dp(16), dp(6))
+        })
+        if (tops.isEmpty()) col.addView(text("还没有播放记录，播几首再来", 13f,
+            Color.parseColor("#9A9AA5")).apply { setPadding(dp(16), 0, dp(16), dp(8)) })
+        tops.forEachIndexed { i, e ->
+            col.addView(menuRow("${i + 1}. ${e.song.name} · ${e.song.singer}",
+                "${e.plays} 次 · ${Footprint.fmtDuration(e.sec)}") {
+                playQueue(tops.map { it.song }, i, false); openPlayer()
+            })
+        }
+        col.addView(text("音乐人 TOP3", 16f, Color.WHITE, bold = true).apply {
+            setPadding(dp(16), dp(14), dp(16), dp(6))
+        })
+        Footprint.topArtists(this, 3).forEachIndexed { i, (name, sec) ->
+            col.addView(menuRow("${i + 1}. $name", Footprint.fmtDuration(sec)) {
+                val songs = Footprint.topSongs(this, 100).filter { it.song.singer == name }
+                    .map { it.song }
+                if (songs.isNotEmpty()) { playQueue(songs, 0, false); openPlayer() }
+            })
+        }
+        col.addView(text("唱片墙（点封面播放）", 16f, Color.WHITE, bold = true).apply {
+            setPadding(dp(16), dp(14), dp(16), dp(6))
+        })
+        val wall = Footprint.topSongs(this, 30)
+        if (wall.isNotEmpty()) {
+            val grid = GridView(this).apply {
+                numColumns = 3; horizontalSpacing = dp(12); verticalSpacing = dp(16)
+                setPadding(dp(16), dp(4), dp(16), dp(16)); clipToPadding = false
+                layoutParams = LinearLayout.LayoutParams(-1, dp(420))
+            }
+            grid.adapter = object : BaseAdapter() {
+                override fun getCount() = wall.size
+                override fun getItem(p: Int) = wall[p]
+                override fun getItemId(p: Int) = p.toLong()
+                override fun getView(p: Int, convert: View?, parent: ViewGroup): View {
+                    val cell = LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.VERTICAL
+                    }
+                    val iv = ImageView(this@MainActivity).apply {
+                        layoutParams = LinearLayout.LayoutParams(-1, dp(104))
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                    }
+                    loadImage(iv, wall[p].song.cover)
+                    cell.addView(iv)
+                    cell.addView(text(wall[p].song.name, 12f).apply { maxLines = 1 })
+                    return cell
+                }
+            }
+            grid.setOnItemClickListener { _, _, pos, _ ->
+                playQueue(wall.map { it.song }, pos, false); openPlayer()
+            }
+            col.addView(grid)
+        }
+        col.addView(text("曲风/年代/语言：安卓无网易官方足迹报告接口凭证时如实不显示，不编数据。",
+            12f, Color.parseColor("#9A9AA5")).apply { setPadding(dp(16), dp(8), dp(16), dp(20)) })
+        scroll.addView(col)
+        pageBox.addView(scroll, FrameLayout.LayoutParams(-1, -1))
+        AppLog.info("听歌足迹", "打开足迹 总秒=${Footprint.totalSeconds(this)} 天数=${Footprint.listenedDays(this)}")
     }
 
     // ---------- 落雪源管理 ----------
@@ -993,6 +1246,19 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 1002 && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            toast("模组导入中…")
+            thread {
+                val msg = try {
+                    val bytes = contentResolver.openInputStream(uri)?.readBytes()
+                        ?: throw Exception("读不到文件")
+                    Mods.installZip(this, bytes)
+                } catch (e: Exception) { "导入失败：${e.message}" }
+                runOnUiThread { toast(msg); openModsPage() }
+            }
+            return
+        }
         if (requestCode == 1001 && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
             toast("导入中…")
@@ -1272,6 +1538,7 @@ class MainActivity : Activity() {
         refreshPlayerUi()
         playWallpaper(next = true)
         AppLog.info("播放", "${Platforms.names[song.platform]}《${song.name}》")
+        Footprint.addPlay(this, song)
         thread {
             val official = Api.officialUrl(song)
             runOnUiThread {
@@ -1529,6 +1796,7 @@ class MainActivity : Activity() {
                         if (dur > 0) seekBar?.progress = pos * 1000 / dur
                         timeText?.text = "${fmtTime(pos)} / ${fmtTime(dur)}"
                         updateLyric()
+                        Footprint.addSeconds(this@MainActivity, queue.getOrNull(queueIndex), 0.5)
                         ticks++
                         if (ticks % 10 == 0) saveMemory() // 每 5 秒落盘
                         if (stageOverlay?.visibility == View.VISIBLE && stageReady) {
@@ -2053,13 +2321,23 @@ class MainActivity : Activity() {
     }
 
     private fun stagePicker() {
-        val names = stages.map { "${it.first} ${it.second.first}" }.toTypedArray()
-        val cur = stages.indexOfFirst { it.first == stageId }
+        val modStages = Mods.installed(this).filter { it.enabled }
+        val names = (stages.map { "${it.first} ${it.second.first}" } +
+            modStages.map { "模组 · ${it.name}" }).toTypedArray()
+        val curMod = Mods.stageModId(this)
+        val cur = if (curMod.isNotEmpty())
+            stages.size + modStages.indexOfFirst { it.id == curMod }
+            else stages.indexOfFirst { it.first == stageId }
         AlertDialog.Builder(this).setTitle("选择舞台")
             .setSingleChoiceItems(names, cur) { d, pos ->
-                stageId = stages[pos].first
-                getSharedPreferences("settings", MODE_PRIVATE).edit()
-                    .putString("stage", stageId).apply()
+                if (pos < stages.size) {
+                    stageId = stages[pos].first
+                    Mods.setStageModId(this, "")
+                    getSharedPreferences("settings", MODE_PRIVATE).edit()
+                        .putString("stage", stageId).apply()
+                } else {
+                    Mods.setStageModId(this, modStages[pos - stages.size].id)
+                }
                 d.dismiss()
                 loadStage()
             }.setNegativeButton("关闭舞台") { _, _ ->
@@ -2074,9 +2352,23 @@ class MainActivity : Activity() {
     }
 
     private fun loadStage() {
-        val file = stages.firstOrNull { it.first == stageId }?.second?.second ?: return
         stageReady = false
         lastStageLine = -1
+        val modId = Mods.stageModId(this)
+        val mod = Mods.installed(this).firstOrNull { it.id == modId && it.enabled }
+        if (mod != null) {
+            AppLog.info("模组", "舞台模组挂载 ${mod.id} client=${mod.client} 歌词下发条数=${lyricLines.size}")
+            val dir = java.io.File(Mods.root(this), mod.id)
+            val host = MOD_HOST_HTML.replace("__CLIENT__", mod.client)
+            stageWeb?.loadDataWithBaseURL("file://${dir.absolutePath}/", host,
+                "text/html", "utf-8", null)
+            // 歌词异步到达/切歌后 pushStageInit 会重挂（同 iOS v1.0.81）
+            main.postDelayed({ if (stageOverlay?.visibility == View.VISIBLE) {
+                stageReady = true; pushStageInit() } }, 1200)
+            return
+        }
+        val file = stages.firstOrNull { it.first == stageId }?.second?.second
+            ?: stages.first().second.second
         AppLog.info("舞台", "加载 $stageId $file")
         stageWeb?.loadUrl("file:///android_asset/stages/$file")
     }
@@ -2153,4 +2445,59 @@ class MainActivity : Activity() {
         }
     }
 
+
+    companion object {
+        // Folium 模组宿主：folium.registries/sources register + ctx 接口
+        // （getSurface 等，iOS v1.0.81 补齐口径），歌词经 init/tick 下发。
+        const val MOD_HOST_HTML = """<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<style>html,body{margin:0;height:100%;background:#000;overflow:hidden}#root{position:fixed;inset:0}</style>
+</head><body><div id="root"></div><script>
+window.__mods={visualizers:[],sources:[]};
+function reg(bucket){return{register:function(x){window.__mods[bucket].push(x);
+  try{if(x&&typeof x.mount==='function')x.mount(window.__ctx);}catch(e){console.error(e)}
+  return{params:{get:function(k){return undefined},set:function(){},subscribe:function(){}}}}}}
+window.folium={
+ registries:{visualizers:reg('visualizers'),lyrics:reg('visualizers'),
+  backgrounds:reg('visualizers'),stageLayers:reg('visualizers'),
+  settingsSections:reg('visualizers'),commands:reg('visualizers')},
+ sources:{register:function(x){window.__mods.sources.push(x);
+   return{params:{get:function(){},set:function(){},subscribe:function(){}}}}}},
+ ui:{toast:function(m){console.log(m)}},
+ storage:{get:function(){return null},set:function(){},has:function(){return false},delete:function(){}},
+ internals:{}
+};
+window.__state={lines:[],time:0,playing:false,duration:0,song:null};
+window.__ctx={
+ getSurface:function(){return document.getElementById('root')},
+ getDuration:function(){return window.__state.duration},
+ isPaused:function(){return !window.__state.playing},
+ lyricTime:{get:function(){return window.__state.time}},
+ currentTime:function(){return window.__state.time},
+ audio:{getPower:function(){return 0},getBands:function(){return[]}},
+ onFrame:function(cb){var loop=function(){cb(window.__state.time);requestAnimationFrame(loop)};requestAnimationFrame(loop)},
+ every:function(ms,cb){return setInterval(cb,ms)},
+ isPreview:false,seed:1,
+ subscribe:function(){},getSubtitleTheme:function(){return{}},
+ params:{get:function(){return undefined},set:function(){},subscribe:function(){}},
+ get lines(){return window.__state.lines},
+ getLineIndex:function(){var t=window.__state.time,idx=0;
+   window.__state.lines.forEach(function(l,i){if(l.t<=t)idx=i});return idx},
+ onLyricTime:function(cb){window.__lyricCb=cb}
+};
+window.addEventListener('message',function(e){var d=e.data;if(!d||d.__c100!==1)return;
+ if(d.type==='init'){window.__state.lines=(d.payload&&d.payload.lines)||[];
+   window.__state.duration=(d.payload&&d.payload.duration)||0;
+   window.__state.song=d.payload&&d.payload.song;
+   window.__mods.visualizers.forEach(function(v){try{
+     if(v&&typeof v.mount==='function')v.mount(window.__ctx);
+     if(v&&typeof v.onInit==='function')v.onInit(d.payload);}catch(err){console.error(err)}});}
+ if(d.type==='tick'){window.__state.time=d.payload.time;window.__state.playing=d.payload.playing;
+   if(window.__lyricCb)try{window.__lyricCb(d.payload.time)}catch(_){}}
+});
+</script><script type="module">
+import('./__CLIENT__').catch(function(e){console.error('mod load fail',e);
+ document.getElementById('root').innerHTML='<div style="color:#fff;padding:80px 20px;font:14px sans-serif">模组加载失败：'+e+'</div>'});
+</script></body></html>"""
+    }
 }

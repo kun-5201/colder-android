@@ -276,7 +276,49 @@ object Api {
             Chart("飙升榜") { kugouRank(6666) }
         )
         "apple" -> listOf(Chart("最热歌曲") { appleTop() })
-        else -> emptyList() // 汽水/波点无官方排行榜接口，如实不显示
+        "qishui" -> listOf(
+            Chart("热歌榜") { qishuiChart("7036274230471712007") },
+            Chart("新歌榜") { qishuiChart("7060812597884869927") },
+            Chart("欧美榜") { qishuiChart("7061475546400005410") },
+            Chart("音乐人歌曲榜") { qishuiChart("7415959718721494311") }
+        )
+        else -> emptyList() // 波点无官方排行榜接口，如实不显示
+    }
+
+    /** 汽水榜单匿名取数（带 cookie 回 1000006，iOS v1.0.79 实证）。 */
+    private fun qishuiChart(id: String): List<Song> {
+        val r = Http.request("https://api.qishui.com/luna/pc/charts/$id", headers = mapOf(
+            "User-Agent" to "LunaPC/3.3.0(359450208)",
+            "Referer" to "https://www.qishui.com/", "Accept" to "application/json"))
+        val root = JSONObject(r.body)
+        val code = root.optInt("status_code", -1)
+        AppLog.info("排行榜", "汽水榜单 $id 匿名 http=${r.code} status_code=$code")
+        val data = root.optJSONObject("data") ?: root
+        var rows = data.optJSONObject("chart")?.optJSONArray("track_ranks")
+            ?: data.optJSONArray("track_ranks")
+        if (rows == null) {
+            for (k in listOf("tracks", "track_list", "media_resources", "media_entities", "list", "items")) {
+                rows = data.optJSONArray(k); if (rows != null) break
+            }
+        }
+        if (rows == null) return emptyList()
+        val out = ArrayList<Song>()
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            val t = row.optJSONObject("track") ?: row.optJSONObject("track_entity") ?: row
+            val artists = t.optJSONArray("artists")
+            val singer = if (artists != null) (0 until artists.length())
+                .joinToString("、") { artists.optJSONObject(it)?.optString("name") ?: "" } else ""
+            val cover = t.optJSONObject("album")?.optJSONObject("url_cover")
+                ?.optJSONArray("urls")?.optString(0) ?: ""
+            val sid = t.optString("id")
+            if (sid.isEmpty() || t.optString("name").isEmpty()) continue
+            out.add(Song("qishui", sid, t.optString("name"), singer,
+                t.optJSONObject("album")?.optString("name") ?: "", cover,
+                t.optInt("duration") / 1000))
+        }
+        AppLog.info("排行榜", "汽水榜单 $id 歌曲 ${out.size} 首")
+        return out
     }
 
     // ---------- 官方取链 ----------
