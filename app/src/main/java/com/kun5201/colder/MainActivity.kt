@@ -129,7 +129,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         AppLog.init(this)
         DjApi.init(this)
-        AppLog.info("启动", "colder Android v1.2.1（DJ串烧接入，同步 iOS）")
+        AppLog.info("启动", "colder Android v1.2.2（DJ串烧接入，同步 iOS）")
         stageId = getSharedPreferences("settings", MODE_PRIVATE).getString("stage", "001") ?: "001"
         if (Build.VERSION.SDK_INT >= 33) {
             try { requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 7) }
@@ -862,8 +862,8 @@ class MainActivity : Activity() {
             }
         })
         col.addView(memRow)
-        col.addView(menuRow("关于 colder 安卓版", "v1.2.1 · DJ串烧接入") {
-            AlertDialog.Builder(this).setTitle("colder 安卓版 v1.2.1")
+        col.addView(menuRow("关于 colder 安卓版", "v1.2.2 · DJ串烧接入") {
+            AlertDialog.Builder(this).setTitle("colder 安卓版 v1.2.2")
                 .setMessage("网易/QQ/酷狗/汽水/波点/Apple Music/DJ串烧 七平台，落雪源含内置 pdone 17 源最新优先。DJ串烧 37 分类在排行榜，手机号验证码登录。\n\n" +
                     "安卓差异如实标注：网页登录+粘贴 Cookie；Apple Music 只有 30 秒试听（无整首接口）；通知栏代灵动岛；波点无官方排行榜与云盘接口。模组/足迹/等级/汽水榜/自动领取已同步 iOS v1.0.81。")
                 .setPositiveButton("好", null).show()

@@ -285,7 +285,7 @@ object Api {
             Chart("音乐人歌曲榜") { qishuiChart("7415959718721494311") }
         )
         // DJ串烧：37 分类直接作排行榜卡片（只显榜名），分类表由 DjApi 拉取缓存
-        "dj" -> DjApi.cachedTabs().map { (id, title) -> Chart(title) { DjApi.listByTab(id) } }
+        "dj" -> DjApi.cachedTabs().map { (id, title) -> Chart(title) { DjApi.listByTabAll(id) } }
         else -> emptyList() // 波点无官方排行榜接口，如实不显示
     }
 

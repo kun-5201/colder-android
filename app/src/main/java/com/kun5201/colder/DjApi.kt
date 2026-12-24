@@ -120,14 +120,31 @@ object DjApi {
         return out
     }
 
+    // CDN 防盗链 key：Init 返回值，种子为官方包内默认值（2026-12-24 逆向实测 206）
+    @Volatile private var protectKey = "de8a88aba6bb499883a839b8c0aad3abefab41ab"
+    @Volatile private var protectKeyFetched = false
+
     fun playUrl(song: Song): String? {
         val u = song.extra
         if (u.isEmpty()) return null
-        return when {
+        val raw = when {
             u.startsWith("http") -> u
             u.startsWith("/") -> PLAY_HOST + u
             else -> "$PLAY_HOST/$u"
         }
+        if (!protectKeyFetched) {
+            protectKeyFetched = true
+            try {
+                val k = call("/api/System/Init")?.optJSONObject("result")?.optString("key") ?: ""
+                if (k.isNotEmpty()) { protectKey = k; AppLog.info("DJ", "播放签名 key 已从 Init 更新") }
+            } catch (e: Exception) { AppLog.warn("DJ", "Init 拉播放 key 失败，用种子值 ${e.message}") }
+        }
+        // 防盗链签名：t=过期时间（现时+1天小写hex），sign=md5(key+path+t)
+        val path = try { java.net.URI(raw).path.ifEmpty { "/" } } catch (_: Exception) { "/" }
+        val t = (System.currentTimeMillis() / 1000 + 86400).toString(16)
+        val sign = md5(protectKey + path + t)
+        val sep = if (raw.contains("?")) "&" else "?"
+        return "$raw${sep}sign=$sign&t=$t"
     }
 
     // ---------- 分类（排行榜卡片） ----------
@@ -184,18 +201,45 @@ object DjApi {
         }
     }
 
+    /** 单页：分页游标制，pi 恒 1，上一页 result.cursor 以 Cursor 带回。 */
+    private fun listByTabPage(tabId: Long, cursor: String?, pz: Int = 200): Pair<List<Song>, String?> {
+        val params = mutableListOf("tabId" to tabId.toString(), "pi" to "1", "pz" to pz.toString())
+        if (!cursor.isNullOrEmpty()) params.add("Cursor" to cursor)
+        val r = call("/api/Music/ListByTab", params)
+        val result = r?.optJSONObject("result")
+        val songs = parseSongs(result?.optJSONArray("datalist"))
+        val next = result?.optString("cursor")?.ifEmpty { null }
+        return songs to next
+    }
+
     fun listByTab(tabId: Long, pi: Int = 1, pz: Int = 200): List<Song> {
         return try {
-            val r = call("/api/Music/ListByTab",
-                listOf("tabId" to tabId.toString(), "pi" to pi.toString(), "pz" to pz.toString()))
-            val code = r?.optInt("retcode", -1) ?: -1
-            val songs = parseSongs(r?.optJSONObject("result")?.optJSONArray("datalist"))
-            AppLog.info("DJ", "ListByTab tabId=$tabId retcode=$code 歌曲 ${songs.size} 首")
+            val (songs, _) = listByTabPage(tabId, null, pz)
+            AppLog.info("DJ", "ListByTab tabId=$tabId 歌曲 ${songs.size} 首")
             songs
         } catch (e: Exception) {
             AppLog.warn("DJ", "ListByTab tabId=$tabId 失败 ${e.message}")
             emptyList()
         }
+    }
+
+    /** 分类全部：游标逐页拉满去重，无新增/空页停，上限 30 页。 */
+    fun listByTabAll(tabId: Long): List<Song> {
+        val all = ArrayList<Song>(); val seen = HashSet<String>(); var cursor: String? = null
+        try {
+            for (page in 1..30) {
+                val (songs, next) = listByTabPage(tabId, cursor)
+                var added = 0
+                for (s in songs) if (seen.add(s.id)) { all.add(s); added++ }
+                AppLog.info("DJ", "ListByTab tabId=$tabId 第${page}页 ${songs.size} 首 新增 $added 累计 ${all.size}")
+                if (songs.isEmpty() || added == 0 || next == null) break
+                cursor = next
+            }
+        } catch (e: Exception) {
+            AppLog.warn("DJ", "ListByTabAll tabId=$tabId 失败 ${e.message} 已有 ${all.size} 首")
+        }
+        AppLog.info("DJ", "ListByTab tabId=$tabId 拉满共 ${all.size} 首")
+        return all
     }
 
     /** 首页推荐/漫游：最新分类（tabId=-1），空则落单曲专区（59）。 */
@@ -221,7 +265,7 @@ object DjApi {
     // ---------- 手机号验证码登录 ----------
     fun sendSms(phone: String): Pair<Boolean, String> {
         return try {
-            val body = JSONObject().apply { put("phone", phone) }.toString()
+            val body = JSONObject().apply { put("Phone", phone); put("Type", 1) }.toString()
             val r = call("/api/SMS/Send", method = "POST", body = body)
             val code = r?.optInt("retcode", -1) ?: -1
             val msg = r?.optString("retmsg") ?: "无响应"
@@ -237,7 +281,7 @@ object DjApi {
         val c = ctx() ?: return false to "未初始化"
         return try {
             val body = JSONObject().apply {
-                put("phone", phone); put("code", code)
+                put("Phone", phone); put("Code", code)
             }.toString()
             val r = call("/api/User/LoginBySms", method = "POST", body = body)
             val ret = r?.optInt("retcode", -1) ?: -1
