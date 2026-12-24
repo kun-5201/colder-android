@@ -18,6 +18,22 @@ object DjApi {
     private const val HOST = "app-i-csj.y2002.com"
     private const val KEY = "cYxq1CnqH%AcP#W9cgy4ozSITQ^bJTje"
     private const val PLAY_HOST = "https://fd-djcsj-i-p.y2002.com"
+    private const val HPLAY_HOST = "https://fd-djcsj-i-o.y2002.com"
+    // DJ 独立音质：只标准/超高HQ 两档，不跟其他平台共用。
+    fun qualityHQ(): Boolean =
+        ctx()?.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+            ?.getBoolean("qualityHQ", false) ?: false
+    fun setQualityHQ(hq: Boolean) {
+        ctx()?.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+            ?.edit()?.putBoolean("qualityHQ", hq)?.apply()
+        AppLog.info("DJ", "音质切换 ${if (hq) "超高HQ" else "标准"}")
+    }
+    private fun hqPath(songUrl: String): String {
+        var path = if (songUrl.startsWith("/")) songUrl else "/$songUrl"
+        val dot = path.lastIndexOf('.')
+        if (dot > 0) path = path.substring(0, dot)
+        return path.replace(Regex("_[6-9]_"), ".").replace("_", ".")
+    }
     private const val IMG_HOST = "https://djcsj-img.y2002.com"
     private const val UA = "chuanShaoJi/2.7.1 (iPhone; iOS 27.0; Scale/3.00)"
     private const val PREF = "dj_device"
@@ -129,6 +145,7 @@ object DjApi {
         if (u.isEmpty()) return null
         val raw = when {
             u.startsWith("http") -> u
+            qualityHQ() -> HPLAY_HOST + hqPath(u)
             u.startsWith("/") -> PLAY_HOST + u
             else -> "$PLAY_HOST/$u"
         }
@@ -313,5 +330,41 @@ object DjApi {
             AppLog.warn("DJ", "验证码登录失败 ${e.message}")
             false to "登录失败：${e.message}"
         }
+    }
+
+    /** DJ 评论（CmtList，字段多备选归一）。 */
+    fun comments(song: Song, page: Int = 1): List<ExtraApi.Comment> {
+        val r = call("/api/Music/CmtList", listOf(
+            "musicId" to song.id, "pi" to page.toString(), "pz" to "20"))
+        if (r?.optInt("retcode") != 1) {
+            AppLog.warn("DJ", "评论 retcode=${r?.optInt("retcode")} ${r?.optString("retmsg")}")
+            return emptyList()
+        }
+        val arr = r.optJSONArray("result") ?: return emptyList()
+        val out = ArrayList<ExtraApi.Comment>()
+        for (i in 0 until arr.length()) {
+            val c = arr.optJSONObject(i) ?: continue
+            val text = listOf("content", "cmtcontent", "comment", "text")
+                .map { c.optString(it) }.firstOrNull { it.isNotEmpty() } ?: continue
+            val user = listOf("nickname", "nick", "username", "name")
+                .map { c.optString(it) }.firstOrNull { it.isNotEmpty() } ?: "DJ用户"
+            val liked = listOf("likecount", "lovecount", "zan", "likes")
+                .map { c.optInt(it) }.firstOrNull { it > 0 } ?: 0
+            out.add(ExtraApi.Comment(user, text, liked, ""))
+        }
+        AppLog.info("DJ", "评论 《${song.title}》${out.size}条")
+        return out
+    }
+
+    /** DJ 喜欢同步（POST Music/Love，须登录，如实回结果）。 */
+    fun setLiked(song: Song, liked: Boolean): String {
+        val (token, _) = credentials()
+        if (token.isEmpty()) return "DJ串烧未登录，喜欢同步不了，先登录"
+        val body = "{\"MusicId\":${song.id.toLongOrNull() ?: 0},\"IsLove\":$liked}"
+        val r = call("/api/Music/Love", method = "POST", body = body)
+        return if (r?.optInt("retcode") == 1) {
+            AppLog.info("DJ", "喜欢同步 《${song.title}》liked=$liked")
+            ""
+        } else "DJ喜欢同步失败：${r?.optString("retmsg") ?: "无响应"}"
     }
 }

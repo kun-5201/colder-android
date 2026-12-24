@@ -59,6 +59,7 @@ object ExtraApi {
                             c.optInt("like"), c.optString("addtime"))
                     }
                 }
+                "dj" -> DjApi.comments(song, page)
                 else -> emptyList() // 汽水/波点/Apple 无公开评论接口，如实空
             }
         } catch (e: Exception) {
@@ -151,6 +152,7 @@ object ExtraApi {
                         JSONObject(r.body).optJSONObject("req_1")?.optInt("code") == 0
                     }
                 }
+                "dj" -> DjApi.setLiked(song, like).isEmpty()
                 else -> false
             }
             AppLog.info("收藏", "${song.platform} like=$like 官方同步=$ok")

@@ -2273,6 +2273,21 @@ class MainActivity : Activity() {
         qualityOptions().firstOrNull { it.first == preferredQuality() }?.second ?: "无损 FLAC"
 
     private fun qualityDialog() {
+        // DJ 独立音质：只标准/超高HQ 两档。
+        if (queue.getOrNull(queueIndex)?.platform == "dj") {
+            val cur = if (DjApi.qualityHQ()) 1 else 0
+            AlertDialog.Builder(this).setTitle("DJ音质")
+                .setSingleChoiceItems(arrayOf("标准", "超高HQ"), cur) { d, pos ->
+                    DjApi.setQualityHQ(pos == 1)
+                    toast("已选${if (pos == 1) "超高HQ" else "标准"}，当前歌重新取链")
+                    d.dismiss()
+                    if (queue.getOrNull(queueIndex) != null && isPlaying) {
+                        pendingSeekMs = try { player?.currentPosition ?: 0 } catch (_: Exception) { 0 }
+                        startCurrent()
+                    }
+                }.setNegativeButton("取消", null).show()
+            return
+        }
         val opts = qualityOptions()
         val cur = opts.indexOfFirst { it.first == preferredQuality() }
         AlertDialog.Builder(this).setTitle("音质（当前实际：${currentQualityLabel.ifEmpty { "未播放" }}）")
