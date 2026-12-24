@@ -291,7 +291,7 @@ object DjApi {
     // ---------- 手机号验证码登录 ----------
     fun sendSms(phone: String): Pair<Boolean, String> {
         return try {
-            val body = JSONObject().apply { put("Phone", phone); put("Type", 1); put("deviceid", deviceIds().first); put("NetWork", 0); put("Device", "Android") }.toString()
+            val body = JSONObject().apply { put("Phone", phone); put("Type", 10001); put("deviceid", deviceIds().first); put("NetWork", 1); put("Device", 3) }.toString()
             val r = call("/api/SMS/Send", method = "POST", body = body)
             val code = r?.optInt("retcode", -1) ?: -1
             val msg = r?.optString("retmsg") ?: "无响应"
@@ -308,7 +308,7 @@ object DjApi {
         return try {
             val body = JSONObject().apply {
                 put("Phone", phone); put("Code", code)
-                put("deviceid", deviceIds().first); put("NetWork", 0); put("device", "Android")
+                put("deviceid", deviceIds().first); put("NetWork", 1); put("device", 3)
             }.toString()
             val r = call("/api/User/LoginBySms", method = "POST", body = body)
             val ret = r?.optInt("retcode", -1) ?: -1
