@@ -97,7 +97,6 @@ class MainActivity : Activity() {
     private var stageReady = false
     private var stageId = "001"
     private var lastStageLine = -1
-    private var splashShown = false
     private val cmdReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, intent: Intent) {
             when (intent.getStringExtra(PlaybackService.EXTRA_CMD)) {
@@ -129,7 +128,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         AppLog.init(this)
         DjApi.init(this)
-        AppLog.info("启动", "colder Android v1.2.2（DJ串烧接入，同步 iOS）")
+        AppLog.info("启动", "colder Android v1.2.3（DJ串烧接入，同步 iOS）")
         stageId = getSharedPreferences("settings", MODE_PRIVATE).getString("stage", "001") ?: "001"
         if (Build.VERSION.SDK_INT >= 33) {
             try { requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 7) }
@@ -148,7 +147,7 @@ class MainActivity : Activity() {
         }
         thread {
             wallpaperPool = Api.wallpaperUrls(8)
-            runOnUiThread { playWallpaper(next = false); showSplash() }
+            runOnUiThread { playWallpaper(next = false) }
         }
         startTicker()
         thread { AutoClaim.run(this, "启动") }
@@ -871,8 +870,8 @@ class MainActivity : Activity() {
             }
         })
         col.addView(memRow)
-        col.addView(menuRow("关于 colder 安卓版", "v1.2.2 · DJ串烧接入") {
-            AlertDialog.Builder(this).setTitle("colder 安卓版 v1.2.2")
+        col.addView(menuRow("关于 colder 安卓版", "v1.2.3 · DJ串烧接入") {
+            AlertDialog.Builder(this).setTitle("colder 安卓版 v1.2.3")
                 .setMessage("网易/QQ/酷狗/汽水/波点/Apple Music/DJ串烧 七平台，落雪源含内置 pdone 17 源最新优先。DJ串烧 37 分类在排行榜，手机号验证码登录。\n\n" +
                     "安卓差异如实标注：网页登录+粘贴 Cookie；Apple Music 只有 30 秒试听（无整首接口）；通知栏代灵动岛；波点无官方排行榜与云盘接口。模组/足迹/等级/汽水榜/自动领取已同步 iOS v1.0.81。")
                 .setPositiveButton("好", null).show()
@@ -2345,28 +2344,6 @@ class MainActivity : Activity() {
         }
     }
 
-    // ---------- 开幕 ----------
-    private fun showSplash() {
-        if (splashShown || wallpaperPool.isEmpty()) return
-        splashShown = true
-        val root = window.decorView as? ViewGroup ?: return
-        val splash = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
-        val video = VideoView(this)
-        splash.addView(video, FrameLayout.LayoutParams(-1, -1))
-        root.addView(splash, ViewGroup.LayoutParams(-1, -1))
-        try {
-            video.setVideoURI(Uri.parse(wallpaperPool.random()))
-            video.setOnPreparedListener { mp ->
-                mp.isLooping = true; mp.setVolume(0f, 0f); video.start()
-            }
-        } catch (_: Exception) {}
-        val dismiss = {
-            try { video.stopPlayback() } catch (_: Exception) {}
-            root.removeView(splash)
-        }
-        splash.setOnClickListener { dismiss() }
-        main.postDelayed({ if (splash.parent != null) dismiss() }, 2600)
-    }
 
     // ---------- 舞台 ----------
     private inner class StageBridgeJs {
