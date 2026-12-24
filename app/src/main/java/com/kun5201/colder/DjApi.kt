@@ -23,7 +23,7 @@ object DjApi {
     private const val PREF = "dj_device"
 
     private var appCtx: Context? = null
-    private var tabsCache: List<Pair<Long, String>> = emptyList()
+    private var tabsCache: List<Triple<Long, String, String>> = emptyList()
 
     fun init(ctx: Context) {
         appCtx = ctx.applicationContext
@@ -149,7 +149,7 @@ object DjApi {
 
     // ---------- 分类（排行榜卡片） ----------
     /** 已缓存的分类（内存/落盘），排行榜页先用它出卡片，空则异步拉 tabs()。 */
-    fun cachedTabs(): List<Pair<Long, String>> {
+    fun cachedTabs(): List<Triple<Long, String, String>> {
         if (tabsCache.isNotEmpty()) return tabsCache
         val c = ctx() ?: return emptyList()
         val raw = c.getSharedPreferences(PREF, Context.MODE_PRIVATE)
@@ -159,7 +159,7 @@ object DjApi {
             val arr = JSONArray(raw)
             tabsCache = (0 until arr.length()).map {
                 val o = arr.getJSONObject(it)
-                o.optLong("id") to o.optString("title")
+                Triple(o.optLong("id"), o.optString("title"), o.optString("icon"))
             }.filter { it.second.isNotEmpty() }
             tabsCache
         } catch (_: Exception) {
@@ -168,7 +168,7 @@ object DjApi {
     }
 
     /** 拉 37 个分类并缓存；失败返回已有缓存。须在后台线程调用。 */
-    fun tabs(): List<Pair<Long, String>> {
+    fun tabs(): List<Triple<Long, String, String>> {
         return try {
             val r = call("/api/Music/TabList", listOf("tabType" to "1"))
             val code = r?.optInt("retcode", -1) ?: -1
@@ -177,23 +177,32 @@ object DjApi {
                 AppLog.warn("DJ", "TabList retcode=$code retmsg=${r?.optString("retmsg")}")
                 return cachedTabs()
             }
-            val list = ArrayList<Pair<Long, String>>()
+            val list = ArrayList<Triple<Long, String, String>>()
             for (i in 0 until arr.length()) {
                 val t = arr.optJSONObject(i) ?: continue
                 if (!t.optBoolean("display", true)) continue
                 val title = t.optString("title")
-                if (title.isNotEmpty()) list.add(t.optLong("id") to title)
+                if (title.isNotEmpty()) {
+                    val iconRaw = t.optString("iconurl")
+                    val icon = when {
+                        iconRaw.isEmpty() -> ""
+                        iconRaw.startsWith("http") -> iconRaw
+                        iconRaw.startsWith("/") -> IMG_HOST + iconRaw
+                        else -> "$IMG_HOST/$iconRaw"
+                    }
+                    list.add(Triple(t.optLong("id"), title, icon))
+                }
             }
             if (list.isNotEmpty()) {
                 tabsCache = list
                 val save = JSONArray()
-                list.forEach { (id, title) ->
-                    save.put(JSONObject().apply { put("id", id); put("title", title) })
+                list.forEach { (id, title, icon) ->
+                    save.put(JSONObject().apply { put("id", id); put("title", title); put("icon", icon) })
                 }
                 ctx()?.getSharedPreferences(PREF, Context.MODE_PRIVATE)?.edit()
                     ?.putString("tabs", save.toString())?.apply()
             }
-            AppLog.info("DJ", "分类 ${list.size} 个")
+            AppLog.info("DJ", "分类 ${list.size} 个 带图标 ${list.count { it.third.isNotEmpty() }} 个")
             list.ifEmpty { cachedTabs() }
         } catch (e: Exception) {
             AppLog.warn("DJ", "TabList 失败 ${e.message}")

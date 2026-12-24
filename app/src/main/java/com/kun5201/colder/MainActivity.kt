@@ -570,9 +570,9 @@ class MainActivity : Activity() {
                 }
             }
         }
-        val cards = ArrayList<Pair<String, String>>() // 标题 to 类型(roaming/chart下标)
-        cards.add((Platforms.roamingName[platform] ?: "私人漫游") to "roaming")
-        charts.forEachIndexed { i, c -> cards.add(c.name to "chart:$i") }
+        val cards = ArrayList<Triple<String, String, String>>() // 标题/类型/封面
+        cards.add(Triple(Platforms.roamingName[platform] ?: "私人漫游", "roaming", ""))
+        charts.forEachIndexed { i, c -> cards.add(Triple(c.name, "chart:$i", c.cover)) }
         val grid = GridView(this).apply {
             numColumns = if (resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) 6 else 3; horizontalSpacing = dp(12); verticalSpacing = dp(16)
             setPadding(dp(16), dp(8), dp(16), dp(16)); clipToPadding = false
@@ -588,9 +588,18 @@ class MainActivity : Activity() {
                     layoutParams = LinearLayout.LayoutParams(-1, dp(104))
                     background = rounded(Color.parseColor(colors[p % colors.size]), 14)
                 }
-                cover.addView(text(if (p == 0) "♾" else "♫", 34f, Color.WHITE, bold = true).apply {
-                    layoutParams = FrameLayout.LayoutParams(-2, -2, Gravity.CENTER)
-                })
+                if (cards[p].third.isNotEmpty()) {
+                    val iv = ImageView(this@MainActivity).apply {
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        layoutParams = FrameLayout.LayoutParams(-1, -1)
+                    }
+                    cover.addView(iv)
+                    loadImage(iv, cards[p].third)
+                } else {
+                    cover.addView(text(if (p == 0) "♾" else "♫", 34f, Color.WHITE, bold = true).apply {
+                        layoutParams = FrameLayout.LayoutParams(-2, -2, Gravity.CENTER)
+                    })
+                }
                 cell.addView(cover)
                 cell.addView(text(cards[p].first, 13f).apply {
                     maxLines = 1; setPadding(0, dp(6), 0, 0)
