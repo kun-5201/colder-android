@@ -60,6 +60,7 @@ object Api {
                 "qishui" -> qishuiSearch(keyword)
                 "bodian" -> bodianSearch(keyword, page)
                 "apple" -> appleSearch(keyword)
+                "dj" -> DjApi.search(keyword)
                 else -> emptyList()
             }
         } catch (e: Exception) {
@@ -194,6 +195,7 @@ object Api {
                 "qishui" -> qishuiSearch("热门").ifEmpty { search("netease", "热门歌曲").map { it.copy(platform = "qishui") } }
                 "bodian" -> bodianSearch("热门歌曲", page)
                 "apple" -> appleTop()
+                "dj" -> DjApi.recommend()
                 else -> emptyList()
             }
         } catch (e: Exception) {
@@ -282,6 +284,8 @@ object Api {
             Chart("欧美榜") { qishuiChart("7061475546400005410") },
             Chart("音乐人歌曲榜") { qishuiChart("7415959718721494311") }
         )
+        // DJ串烧：37 分类直接作排行榜卡片（只显榜名），分类表由 DjApi 拉取缓存
+        "dj" -> DjApi.cachedTabs().map { (id, title) -> Chart(title) { DjApi.listByTab(id) } }
         else -> emptyList() // 波点无官方排行榜接口，如实不显示
     }
 
@@ -331,6 +335,7 @@ object Api {
                 "kugou" -> kugouPlayUrl(song)
                 "bodian" -> kuwoPlayUrl(song.id)
                 "apple" -> song.extra.ifEmpty { null } // 30 秒试听
+                "dj" -> DjApi.playUrl(song) // songurl 直链
                 else -> null // 汽水官方链需登录，走落雪
             }
         } catch (e: Exception) {

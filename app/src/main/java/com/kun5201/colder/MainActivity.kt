@@ -25,6 +25,7 @@ import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
+import android.text.InputType
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
@@ -51,6 +52,8 @@ class MainActivity : Activity() {
     private var shuffle = false
     private var roaming = false
     private var roamingPlatform = ""
+    private var djChartsLoading = false // DJ 分类异步拉取中，防重复拉
+    private var djChartsFailed = false // 拉失败后停自动重试，点重试才再拉
     private var pendingSeekMs = 0
     private var triedLxForCurrent = false
     private var currentQualityLabel = ""
@@ -125,7 +128,8 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppLog.init(this)
-        AppLog.info("启动", "colder Android v1.2.0（同步 iOS v1.0.81）")
+        DjApi.init(this)
+        AppLog.info("启动", "colder Android v1.2.1（DJ串烧接入，同步 iOS）")
         stageId = getSharedPreferences("settings", MODE_PRIVATE).getString("stage", "001") ?: "001"
         if (Build.VERSION.SDK_INT >= 33) {
             try { requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 7) }
@@ -554,6 +558,18 @@ class MainActivity : Activity() {
         })
         col.addView(platformChips { showTab("charts") })
         val charts = Api.charts(platform)
+        if (platform == "dj" && charts.isEmpty() && !djChartsLoading && !djChartsFailed) {
+            djChartsLoading = true
+            thread {
+                val tabs = DjApi.tabs()
+                runOnUiThread {
+                    djChartsLoading = false
+                    djChartsFailed = tabs.isEmpty()
+                    if (tab == "charts" && platform == "dj") showTab("charts")
+                    if (tabs.isEmpty()) toast("DJ分类加载失败，点重试")
+                }
+            }
+        }
         val cards = ArrayList<Pair<String, String>>() // 标题 to 类型(roaming/chart下标)
         cards.add((Platforms.roamingName[platform] ?: "私人漫游") to "roaming")
         charts.forEachIndexed { i, c -> cards.add(c.name to "chart:$i") }
@@ -593,8 +609,16 @@ class MainActivity : Activity() {
         }
         col.addView(grid, LinearLayout.LayoutParams(-1, 0, 1f))
         if (charts.isEmpty()) {
-            col.addView(text("${Platforms.names[platform]}无官方排行榜接口，只有私人漫游",
-                13f, Color.parseColor("#9A9AA5")).apply { setPadding(dp(16), 0, dp(16), dp(12)) })
+            if (platform == "dj") {
+                col.addView(text(if (djChartsLoading) "DJ分类加载中…" else "DJ分类加载失败，点我重试",
+                    13f, Color.parseColor("#9A9AA5")).apply {
+                    setPadding(dp(16), 0, dp(16), dp(12))
+                    setOnClickListener { if (!djChartsLoading) { djChartsFailed = false; showTab("charts") } }
+                })
+            } else {
+                col.addView(text("${Platforms.names[platform]}无官方排行榜接口，只有私人漫游",
+                    13f, Color.parseColor("#9A9AA5")).apply { setPadding(dp(16), 0, dp(16), dp(12)) })
+            }
         }
         return col
     }
@@ -838,9 +862,9 @@ class MainActivity : Activity() {
             }
         })
         col.addView(memRow)
-        col.addView(menuRow("关于 colder 安卓版", "v1.2.0 · 同步 iOS v1.0.81") {
-            AlertDialog.Builder(this).setTitle("colder 安卓版 v1.2.0")
-                .setMessage("网易/QQ/酷狗/汽水/波点/Apple Music 六平台，落雪源含内置 pdone 17 源最新优先。\n\n" +
+        col.addView(menuRow("关于 colder 安卓版", "v1.2.1 · DJ串烧接入") {
+            AlertDialog.Builder(this).setTitle("colder 安卓版 v1.2.1")
+                .setMessage("网易/QQ/酷狗/汽水/波点/Apple Music/DJ串烧 七平台，落雪源含内置 pdone 17 源最新优先。DJ串烧 37 分类在排行榜，手机号验证码登录。\n\n" +
                     "安卓差异如实标注：网页登录+粘贴 Cookie；Apple Music 只有 30 秒试听（无整首接口）；通知栏代灵动岛；波点无官方排行榜与云盘接口。模组/足迹/等级/汽水榜/自动领取已同步 iOS v1.0.81。")
                 .setPositiveButton("好", null).show()
         })
@@ -1855,6 +1879,17 @@ class MainActivity : Activity() {
     // ---------- 账号登录 ----------
     private fun accountAction(platformKey: String) {
         val name = Platforms.names[platformKey] ?: platformKey
+        if (platformKey == "dj") {
+            if (Auth.isLoggedIn(this, "dj")) {
+                AlertDialog.Builder(this)
+                    .setTitle("DJ串烧 · " + Auth.name(this, "dj").ifEmpty { "已登录" })
+                    .setItems(arrayOf("重新登录", "退出登录")) { _, which ->
+                        if (which == 0) djLoginDialog()
+                        else { Auth.logout(this, "dj"); showTab("me") }
+                    }.show()
+            } else djLoginDialog()
+            return
+        }
         if (platformKey == "apple") {
             val input = EditText(this).apply { hint = "粘贴 Music-User-Token（只存本机加密）" }
             AlertDialog.Builder(this).setTitle("Apple Music 登录")
@@ -1883,6 +1918,80 @@ class MainActivity : Activity() {
                     else -> webLogin(platformKey)
                 }
             }.show()
+    }
+
+    /** DJ串烧手机号验证码登录：发码不关弹窗，登录成功 token 加密落盘。 */
+    private fun djLoginDialog() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+        }
+        val phoneInput = EditText(this).apply {
+            hint = "手机号"
+            inputType = InputType.TYPE_CLASS_PHONE
+        }
+        val codeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val codeInput = EditText(this).apply {
+            hint = "验证码"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        }
+        val sendBtn = btn("发送验证码") {}
+        sendBtn.setOnClickListener {
+            val phone = phoneInput.text.toString().trim()
+            if (phone.length != 11) { toast("手机号填 11 位"); return@setOnClickListener }
+            sendBtn.isEnabled = false
+            sendBtn.text = "发送中…"
+            thread {
+                val (ok, msg) = DjApi.sendSms(phone)
+                runOnUiThread {
+                    toast(msg)
+                    if (ok) {
+                        var left = 60
+                        sendBtn.text = "${left}s 后重发"
+                        val tick = object : Runnable {
+                            override fun run() {
+                                left--
+                                if (left <= 0) {
+                                    sendBtn.isEnabled = true
+                                    sendBtn.text = "发送验证码"
+                                } else {
+                                    sendBtn.text = "${left}s 后重发"
+                                    main.postDelayed(this, 1000)
+                                }
+                            }
+                        }
+                        main.postDelayed(tick, 1000)
+                    } else {
+                        sendBtn.isEnabled = true
+                        sendBtn.text = "发送验证码"
+                    }
+                }
+            }
+        }
+        codeRow.addView(codeInput)
+        codeRow.addView(sendBtn)
+        box.addView(phoneInput)
+        box.addView(codeRow)
+        AlertDialog.Builder(this).setTitle("DJ串烧登录").setView(box)
+            .setPositiveButton("登录") { _, _ ->
+                val phone = phoneInput.text.toString().trim()
+                val code = codeInput.text.toString().trim()
+                if (phone.length != 11 || code.isEmpty()) {
+                    toast("手机号和验证码都填好")
+                    return@setPositiveButton
+                }
+                thread {
+                    val (ok, msg) = DjApi.loginBySms(phone, code)
+                    runOnUiThread {
+                        toast(msg)
+                        if (ok) showTab("me")
+                    }
+                }
+            }.setNegativeButton("取消", null).show()
     }
 
     private fun pasteCookieDialog(platformKey: String) {

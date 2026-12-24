@@ -56,7 +56,7 @@ object AppLog {
 }
 
 data class Song(
-    val platform: String,      // netease/qq/kugou/qishui/bodian/apple
+    val platform: String,      // netease/qq/kugou/qishui/bodian/apple/dj
     val id: String,            // 平台歌曲 id / mid / hash
     val name: String,
     val singer: String,
@@ -81,10 +81,10 @@ data class Song(
 }
 
 object Platforms {
-    val keys = listOf("netease", "qq", "kugou", "qishui", "bodian", "apple")
+    val keys = listOf("netease", "qq", "kugou", "qishui", "bodian", "apple", "dj")
     val names = mapOf(
         "netease" to "网易", "qq" to "QQ", "kugou" to "酷狗",
-        "qishui" to "汽水", "bodian" to "波点", "apple" to "Apple Music"
+        "qishui" to "汽水", "bodian" to "波点", "apple" to "Apple Music", "dj" to "DJ串烧"
     )
     val lxSource = mapOf(
         "netease" to "wy", "qq" to "tx", "kugou" to "kg",
@@ -92,7 +92,7 @@ object Platforms {
     )
     val roamingName = mapOf(
         "netease" to "私人漫游", "qq" to "私人漫游", "kugou" to "猜你喜欢",
-        "qishui" to "算法推荐", "bodian" to "为你推荐", "apple" to "为你推荐"
+        "qishui" to "算法推荐", "bodian" to "为你推荐", "apple" to "为你推荐", "dj" to "为你推荐"
     )
 }
 

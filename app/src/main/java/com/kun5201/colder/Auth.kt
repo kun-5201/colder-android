@@ -35,7 +35,8 @@ object Auth {
         "qq" to listOf("qm_keyst", "qqmusic_key", "p_skey"),
         "kugou" to listOf("KuGoo", "kg_mid", "userid"),
         "qishui" to listOf("sessionid", "sid_tt"),
-        "bodian" to listOf("kw_token", "userid", "t3")
+        "bodian" to listOf("kw_token", "userid", "t3"),
+        "dj" to listOf("token") // DJ串烧 token 以 cookie 形式加密落盘
     )
 
     private fun key(): javax.crypto.SecretKey {
@@ -145,6 +146,10 @@ object Auth {
                 "bodian" -> if (isLoggedIn(ctx, platform)) {
                     saveName(ctx, platform, "波点用户"); "波点用户"
                 } else null
+                "dj" -> if (isLoggedIn(ctx, platform)) {
+                    val n = name(ctx, platform).ifEmpty { "DJ用户" }
+                    saveName(ctx, platform, n); n
+                } else null
                 "apple" -> if (cookie.isNotEmpty()) {
                     saveName(ctx, platform, "Apple Music"); "Apple Music"
                 } else null
@@ -154,6 +159,11 @@ object Auth {
             AppLog.warn("登录", "${Platforms.names[platform]} 账号校验失败 ${e.message}")
             null
         }
+    }
+
+    fun saveUid(ctx: Context, platform: String, uid: Long) {
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
+            .putLong("uid_$platform", uid).apply()
     }
 
     fun uid(ctx: Context, platform: String): Long =
