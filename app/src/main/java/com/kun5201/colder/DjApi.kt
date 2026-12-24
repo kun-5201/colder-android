@@ -352,7 +352,7 @@ object DjApi {
                 .map { c.optInt(it) }.firstOrNull { it > 0 } ?: 0
             out.add(ExtraApi.Comment(user, text, liked, ""))
         }
-        AppLog.info("DJ", "评论 《${song.title}》${out.size}条")
+        AppLog.info("DJ", "评论 《${song.name}》${out.size}条")
         return out
     }
 
@@ -363,7 +363,7 @@ object DjApi {
         val body = "{\"MusicId\":${song.id.toLongOrNull() ?: 0},\"IsLove\":$liked}"
         val r = call("/api/Music/Love", method = "POST", body = body)
         return if (r?.optInt("retcode") == 1) {
-            AppLog.info("DJ", "喜欢同步 《${song.title}》liked=$liked")
+            AppLog.info("DJ", "喜欢同步 《${song.name}》liked=$liked")
             ""
         } else "DJ喜欢同步失败：${r?.optString("retmsg") ?: "无响应"}"
     }
